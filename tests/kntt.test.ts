@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { questions, lessons, topics, KNTT_PARTS, KNTT_LESSONS } from '../src/data.ts';
+import { questions, lessons, topics, KNTT_PARTS, KNTT_LESSONS, naturalGeographyQuestions } from '../src/data.ts';
 import { remapQuestionToKNTT } from '../src/utils/knttCurriculum.ts';
 
 test('KNTT_LESSONS contains all official lessons of SGK Kết nối tri thức', () => {
@@ -45,11 +45,37 @@ test('KNTT_PARTS correctly defines 5 main parts of the curriculum', () => {
 });
 
 test('100% of questions are mapped to valid KNTT lessons and topics', () => {
-  assert.equal(questions.length, 347);
+  assert.equal(questions.length, 515);
   for (const q of questions) {
     assert.ok(q.lesson, `Question ${q.id} must have a lesson`);
     assert.ok(KNTT_LESSONS.includes(q.lesson), `Question ${q.id} has invalid lesson: ${q.lesson}`);
     assert.ok(topics.includes(q.topic), `Question ${q.id} has invalid topic: ${q.topic}`);
+  }
+
+  // Kiểm tra 146 câu mới từ ngân hàng Địa lí tự nhiên có ID duy nhất và có mặt đầy đủ trong questions
+  assert.equal(naturalGeographyQuestions.length, 146);
+  const bankIds = new Set(naturalGeographyQuestions.map(q => q.id));
+  assert.equal(bankIds.size, 146);
+  const mergedIds = new Set(questions.map(q => q.id));
+  for (const id of bankIds) {
+    assert.ok(mergedIds.has(id), `Missing naturalGeographyQuestion id in questions: ${id}`);
+  }
+
+  // Kiểm tra ngân hàng 146 câu Địa lí tự nhiên giữ nguyên đúng bài học và cả 3 dạng thức
+  const b1 = questions.filter(q => q.lesson === 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ');
+  const b2 = questions.filter(q => q.lesson === 'Bài 2: Thiên nhiên nhiệt đới ẩm gió mùa');
+  const b3 = questions.filter(q => q.lesson === 'Bài 3: Sự phân hoá đa dạng của thiên nhiên');
+  const b5 = questions.filter(q => q.lesson === 'Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường');
+
+  assert.equal(b1.length, 69);
+  assert.equal(b2.length, 81);
+  assert.equal(b3.length, 53);
+  assert.equal(b5.length, 37);
+
+  for (const group of [b1, b2, b3, b5]) {
+    assert.ok(group.some(q => q.type === 'multiple_choice'));
+    assert.ok(group.some(q => q.type === 'true_false'));
+    assert.ok(group.some(q => q.type === 'short_answer'));
   }
 });
 

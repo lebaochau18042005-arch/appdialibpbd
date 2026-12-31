@@ -31,7 +31,7 @@ import {
   Maximize2,
   AlertTriangle
 } from 'lucide-react';
-import { questions } from '../data';
+import { questionBankService } from '../services/questionBankService';
 import { Question, QuestionType, QuizAttempt, UserProfile } from '../types';
 import { cn } from '../utils/cn';
 import { shuffleExamByFormat } from '../utils/shuffleUtils';
@@ -293,8 +293,9 @@ export default function ExamRoom() {
   }, [examId, assignmentId, mode, navigate, restored]);
 
   const generateRandomExam = () => {
+    const bankQuestions = questionBankService.getAllQuestionsSync();
     const getQuestions = (type: QuestionType, count: number) => {
-      let selected = questions.filter(q => q.type === type);
+      let selected = bankQuestions.filter(q => q.type === type);
       selected = selected.sort(() => 0.5 - Math.random());
       return selected.slice(0, count);
     };

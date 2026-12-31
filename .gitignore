@@ -10,3 +10,4 @@ test-results/
 test-parse.ts
 
 .vercel
+scratch/

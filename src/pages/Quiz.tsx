@@ -10,7 +10,7 @@ import { CheckCircle2, XCircle, AlertCircle, ArrowRight, Loader2, RefreshCcw, Ho
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { liveTrackingService } from '../services/liveTrackingService';
-import { questions } from '../data';
+import { questionBankService } from '../services/questionBankService';
 import { Question, QuestionType, QuizAttempt, UserProfile } from '../types';
 import { getExplanation } from '../services/ai';
 import { cn } from '../utils/cn';
@@ -38,10 +38,34 @@ export default function Quiz() {
   const navigate = useNavigate();
   const mode = searchParams.get('mode') as 'lesson' | 'topic' | 'exam' | 'format' || 'exam';
   const filter = searchParams.get('filter');
+  const rawFormatParam = searchParams.get('format');
+  const formatParam: QuestionType | null =
+    rawFormatParam === 'multiple_choice' || rawFormatParam === 'true_false' || rawFormatParam === 'short_answer'
+      ? rawFormatParam
+      : null;
+  const lessonParam = searchParams.get('lesson');
   const examId = searchParams.get('examId');
   const countParam = searchParams.get('count');
   const useAI = searchParams.get('useAI') === 'true';
   const libraryFileId = searchParams.get('libraryFileId');
+
+  const getFormatLabel = (fmt: string | null) => {
+    if (fmt === 'multiple_choice') return 'Trắc nghiệm nhiều lựa chọn';
+    if (fmt === 'true_false') return 'Trắc nghiệm Đúng/Sai';
+    if (fmt === 'short_answer') return 'Trả lời ngắn';
+    return fmt || '';
+  };
+
+  const practiceTitle = (() => {
+    if (mode === 'format' && filter) {
+      const base = getFormatLabel(filter);
+      return lessonParam ? `${base} • ${lessonParam}` : base;
+    }
+    if ((mode === 'lesson' || mode === 'topic') && filter) {
+      return formatParam ? `${filter} • ${getFormatLabel(formatParam)}` : filter;
+    }
+    return filter || 'Bài luyện tập';
+  })();
 
   const owner = learningOwner(user?.uid);
   const reviewMistakes = searchParams.get('review') === 'mistakes';
@@ -143,16 +167,25 @@ export default function Quiz() {
           return;
         }
       } else if (useAI && filter && (mode === 'lesson' || mode === 'topic' || mode === 'format')) {
+        const bankQuestions = await questionBankService.getAllQuestions();
         setIsGenerating(true);
         try {
           // Khi 'all': AI tạo theo số câu thực trong ngân hàng (tối đa 40 câu để tránh AI timeout)
           const count = countParam === 'all'
-            ? Math.min(40, questions.filter(q =>
-                mode === 'lesson' ? (q.lesson === filter || q.lesson?.toLowerCase().includes((filter || '').toLowerCase()))
-                : mode === 'topic' ? q.topic === filter
-                : mode === 'format' ? q.type === filter
-                : true
-              ).length || 20)
+            ? Math.min(40, bankQuestions.filter(q => {
+                if (mode === 'lesson') {
+                  const lessonMatch = q.lesson === filter || q.lesson?.toLowerCase().includes((filter || '').toLowerCase());
+                  return lessonMatch && (!formatParam || q.type === formatParam);
+                }
+                if (mode === 'topic') {
+                  return q.topic === filter && (!formatParam || q.type === formatParam);
+                }
+                if (mode === 'format') {
+                  const formatMatch = q.type === filter;
+                  return formatMatch && (!lessonParam || q.lesson === lessonParam);
+                }
+                return true;
+              }).length || 20)
             : parseInt(countParam || '10', 10);
 
           // Bước 1: Đọc file thư viện — lỗi bị bỏ qua, AI vẫn chạy không có context
@@ -171,7 +204,13 @@ export default function Quiz() {
           }
 
           // Bước 2: Gọi AI với timeout 90 giây để hoàn thành đủ số câu hỏi yêu cầu
-          const aiPromise = examService.generatePracticeQuestions(filter, mode, count, fileContext);
+          const aiFilter =
+            (mode === 'lesson' || mode === 'topic') && formatParam
+              ? `${filter} (Chỉ dạng thức: ${getFormatLabel(formatParam)})`
+              : mode === 'format' && lessonParam
+              ? `${filter} - ${lessonParam}`
+              : filter;
+          const aiPromise = examService.generatePracticeQuestions(aiFilter, mode, count, fileContext);
           const timeoutPromise = new Promise<Question[]>((_, reject) =>
             setTimeout(() => reject(new Error('AI_TIMEOUT')), 90000)
           );
@@ -190,35 +229,48 @@ export default function Quiz() {
             console.warn(`[Quiz] Không thể tạo câu hỏi AI (${msg.slice(0, 80)}). Đang dùng ngân hàng câu hỏi có sẵn.`);
           }
           // Fallback to static questions
-          loadStaticQuestions();
+          loadStaticQuestions(bankQuestions);
         } finally {
           setIsGenerating(false);
         }
       } else {
-        loadStaticQuestions();
+        const bankQuestions = await questionBankService.getAllQuestions();
+        loadStaticQuestions(bankQuestions);
       }
 
       setStartTime(Date.now());
       setTimeLeft(3000); // Reset timer to 50 minutes
     };
 
-    const loadStaticQuestions = () => {
-      let preferredPool = questions;
+    const loadStaticQuestions = (allBankQuestions: Question[] = questionBankService.getAllQuestionsSync()) => {
+      let preferredPool = allBankQuestions;
       if (mode === 'lesson' && filter) {
-        preferredPool = questions.filter(q =>
+        preferredPool = allBankQuestions.filter(q =>
           q.lesson === filter ||
           q.lesson?.toLowerCase().includes(filter.toLowerCase()) ||
           filter.toLowerCase().includes(q.lesson?.toLowerCase() || '')
         );
+        if (formatParam) {
+          preferredPool = preferredPool.filter(q => q.type === formatParam);
+        }
       } else if (mode === 'topic' && filter) {
-        preferredPool = questions.filter(q => q.topic === filter);
+        preferredPool = allBankQuestions.filter(q => q.topic === filter);
+        if (formatParam) {
+          preferredPool = preferredPool.filter(q => q.type === formatParam);
+        }
       } else if (mode === 'format' && filter) {
-        preferredPool = questions.filter(q => q.type === filter);
+        preferredPool = allBankQuestions.filter(q => q.type === filter);
+        if (lessonParam) {
+          preferredPool = preferredPool.filter(q =>
+            q.lesson === lessonParam ||
+            q.lesson?.toLowerCase().includes(lessonParam.toLowerCase()) ||
+            lessonParam.toLowerCase().includes(q.lesson?.toLowerCase() || '')
+          );
+        }
       }
 
-      // Khi theo bài học (lesson) hoặc chủ đề (topic), CHỈ lấy câu trong phạm vi đó
-      // Khi theo dạng thức (format), câu hỏi có thể đến từ toàn bộ ngân hàng
-      const isStrictScope = (mode === 'lesson' || mode === 'topic') && !!filter;
+      // Giữ nghiêm ngặt phạm vi bài học / chủ đề / dạng thức đã chọn (không trộn bài khác hay dạng thức khác)
+      const isStrictScope = (mode === 'lesson' || mode === 'topic' || mode === 'format') && !!filter;
 
       const getQuestions = (type: QuestionType, count: number) => {
         let selected = preferredPool.filter(q => q.type === type);
@@ -228,14 +280,14 @@ export default function Quiz() {
           return selected.slice(0, count);
         }
 
-        // Nếu là bài học / chủ đề → KHÔNG bổ sung từ bài khác (giữ đúng phạm vi)
+        // Nếu đang giới hạn phạm vi → KHÔNG bổ sung từ ngoài phạm vi
         if (isStrictScope) {
           return selected; // Trả về những gì có, dù ít hơn yêu cầu
         }
 
-        // Chỉ bổ sung khi là dạng thức hoặc không có filter
+        // Chỉ bổ sung khi không có filter (vd: đề tổng hợp)
         const remaining = count - selected.length;
-        let others = questions.filter(q => q.type === type && !selected.includes(q));
+        let others = allBankQuestions.filter(q => q.type === type && !selected.includes(q));
         others = others.sort(() => 0.5 - Math.random());
         return [...selected, ...others.slice(0, remaining)];
       };
@@ -253,12 +305,12 @@ export default function Quiz() {
         if (shuffled.length >= requestedCount) {
           finalQuestions = shuffled.slice(0, requestedCount);
         } else if (isStrictScope) {
-          // Bài học / chủ đề không đủ câu → lấy hết những gì có trong phạm vi, KHÔNG pha trộn bài khác
+          // Bài học / chủ đề / dạng thức không đủ câu → lấy hết những gì có trong phạm vi
           finalQuestions = shuffled;
         } else {
-          // format hoặc không filter → bổ sung từ ngân hàng chung (hành vi cũ)
+          // Không có filter → bổ sung từ ngân hàng chung
           const remainingNeeded = requestedCount - shuffled.length;
-          const fallbackPool = questions.filter(q => !preferredPool.includes(q));
+          const fallbackPool = allBankQuestions.filter(q => !preferredPool.includes(q));
           const bonus = [...fallbackPool].sort(() => 0.5 - Math.random()).slice(0, remainingNeeded);
           finalQuestions = [...shuffled, ...bonus];
         }
@@ -274,11 +326,11 @@ export default function Quiz() {
     };
 
     loadQuestions();
-  }, [mode, filter, examId, navigate, useAI, countParam, libraryFileId]);
+  }, [mode, filter, formatParam, lessonParam, examId, navigate, useAI, countParam, libraryFileId]);
 
   useEffect(() => {
     if (!isFinished) draft.persist({ questions: quizQuestions, currentIndex, startTime, mcAnswer, tfAnswer, saAnswer,
-      detailedAnswers, isSubmitted, isAnswerCorrect, score, scoringConfig }, reviewMistakes ? 'Ôn lại câu sai' : filter || 'Bài luyện tập');
+      detailedAnswers, isSubmitted, isAnswerCorrect, score, scoringConfig }, reviewMistakes ? 'Ôn lại câu sai' : practiceTitle);
   });
 
   useEffect(() => {
@@ -442,7 +494,7 @@ export default function Quiz() {
       userName: profile?.name || user?.displayName || 'Học sinh ẩn danh',
       className: profile?.className || 'Chưa xác định',
       examId: examId || 'local',
-      examTitle: reviewMistakes ? 'Ôn lại câu sai' : mode === 'exam' ? 'Đề thi tham khảo 2026' : (filter || 'Luyện tập'),
+      examTitle: reviewMistakes ? 'Ôn lại câu sai' : mode === 'exam' ? 'Đề thi tham khảo 2026' : practiceTitle,
       date: new Date().toISOString(),
       mode,
       score: Number(scoreRef.current.toFixed(2)),

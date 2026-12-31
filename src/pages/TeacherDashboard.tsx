@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSearchParams } from 'react-router-dom';
-import { Upload, History, MessageSquare, FileText, ShieldCheck, RefreshCw, Download, Search, User, BarChart, Lock, LogIn, Sparkles, CheckCircle2, XCircle, AlertCircle, Trash2, Brain, Users, LayoutDashboard, BookOpen, ShieldAlert } from 'lucide-react';
+import { Upload, History, MessageSquare, FileText, ShieldCheck, RefreshCw, Download, Search, User, BarChart, Lock, LogIn, Sparkles, CheckCircle2, XCircle, AlertCircle, Trash2, Brain, Users, LayoutDashboard, BookOpen, ShieldAlert, Database } from 'lucide-react';
 import { examService } from '../services/examService';
 import { QuizAttempt, Exam, Question } from '../types';
 import { cn } from '../utils/cn';
@@ -240,14 +240,16 @@ function parseExamQuestionsFromText(rawText: string): Question[] {
 }
 
 import AdminSettings from '../components/teacher/AdminSettings';
+import QuestionBankUploader from '../components/teacher/QuestionBankUploader';
 
-type DashboardTab = 'overview' | 'exams' | 'history' | 'students' | 'assign' | 'roster' | 'admin';
+type DashboardTab = 'overview' | 'exams' | 'question_bank' | 'history' | 'students' | 'assign' | 'roster' | 'admin';
 
 const BASE_TABS: { id: DashboardTab; label: string; icon: React.ReactNode }[] = [
   { id: 'overview', label: 'Tổng quan', icon: <LayoutDashboard size={16} /> },
   { id: 'assign', label: 'Giao đề', icon: <BookOpen size={16} /> },
   { id: 'roster', label: 'Danh sách lớp', icon: <Users size={16} /> },
   { id: 'exams', label: 'Ngân hàng đề', icon: <FileText size={16} /> },
+  { id: 'question_bank', label: 'Ngân hàng câu hỏi', icon: <Database size={16} /> },
   { id: 'history', label: 'Lịch sử', icon: <History size={16} /> },
   { id: 'students', label: 'Học sinh', icon: <Users size={16} /> },
 ];
@@ -992,6 +994,13 @@ export default function TeacherDashboard() {
           onFlashcard={(exam) => setFlashcardExam(exam)}
           onPlayQuiz={(exam) => setQuizPlayExam(exam)}
           onAnalyze={(exam) => setAnalysisExam(exam)}
+        />
+      )}
+
+      {activeTab === 'question_bank' && (
+        <QuestionBankUploader
+          teacherName={teacherWorkspaceProfile?.name || user?.displayName || profile?.name || 'Giáo viên'}
+          teacherEmail={activeTeacherEmail || user?.email || undefined}
         />
       )}
 

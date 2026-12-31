@@ -1,6 +1,7 @@
 import { Question } from './types';
 import { KNTT_LESSONS, KNTT_TOPICS, KNTT_PARTS, remapQuestionToKNTT } from './utils/knttCurriculum';
-export { KNTT_LESSONS, KNTT_TOPICS, KNTT_PARTS };
+import { naturalGeographyQuestions } from './data/naturalGeographyQuestions';
+export { KNTT_LESSONS, KNTT_TOPICS, KNTT_PARTS, naturalGeographyQuestions };
 
 const rawQuestions: Question[] = [
   // --- PHẦN 1: TRẮC NGHIỆM KHÁCH QUAN ---
@@ -5132,10 +5133,15 @@ const rawQuestions: Question[] = [
   }
 ];
 
-export const questions: Question[] = rawQuestions.map(q => {
-  const { lesson, topic } = remapQuestionToKNTT(q);
-  return { ...q, lesson, topic };
-});
+export const questions: Question[] = [
+  ...rawQuestions.map(q => {
+    const { lesson, topic } = remapQuestionToKNTT(q);
+    return { ...q, lesson, topic };
+  }),
+  // Ngân hàng 146 câu hỏi Địa lí tự nhiên (Bài 1, Bài 2, Bài 3, Bài 5 & Thiên tai)
+  // Giữ nguyên phân loại bài học và dạng thức chuẩn đã thẩm định
+  ...naturalGeographyQuestions,
+];
 
 export const topics = KNTT_TOPICS;
 export const lessons = KNTT_LESSONS;

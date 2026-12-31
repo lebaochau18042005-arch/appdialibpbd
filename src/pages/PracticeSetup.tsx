@@ -7,7 +7,8 @@ import {
   CheckSquare, Zap, Library, Sparkles, AlertCircle, ChevronDown, X,
   Calculator, Map
 } from 'lucide-react';
-import { lessons, topics, questions, KNTT_PARTS } from '../data';
+import { lessons, topics, KNTT_PARTS } from '../data';
+import { useQuestionBank } from '../services/questionBankService';
 import { cn } from '../utils/cn';
 import AITutorChatbot from '../components/ai/AITutorChatbot';
 import GeoFormulasModal from '../components/exam/GeoFormulasModal';
@@ -33,12 +34,16 @@ function scoreMatch(file: LibraryFile, query: string): number {
   return score;
 }
 
+type FormatFilter = 'all' | 'multiple_choice' | 'true_false' | 'short_answer';
+
 export default function PracticeSetup() {
   const [searchParams] = useSearchParams();
   const initialMode = searchParams.get('mode') as 'lesson' | 'topic' | 'format' || 'lesson';
 
   const [mode, setMode] = useState<'lesson' | 'topic' | 'format'>(initialMode);
   const [selection, setSelection] = useState<string>('');
+  const [selectedFormat, setSelectedFormat] = useState<FormatFilter>('all');
+  const [selectedLessonForFormat, setSelectedLessonForFormat] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [questionCount, setQuestionCount] = useState<string>('20');
   const [useAI, setUseAI] = useState(false);
@@ -50,12 +55,68 @@ export default function PracticeSetup() {
   const navigate = useNavigate();
 
   const { user, isTeacherMode, profile } = useAuth();
+  const { allQuestions } = useQuestionBank();
 
   useEffect(() => {
     const authorId = isTeacherMode ? user?.uid : (profile as any)?.creatorId;
     const unsubFiles = libraryService.subscribeToFiles(authorId, setLibraryFiles);
     return () => unsubFiles();
   }, [isTeacherMode, user, profile]);
+
+  // ── Precompute question bank breakdown by lesson, topic, and format ────────
+  const bankStats = useMemo(() => {
+    const empty = () => ({ total: 0, multiple_choice: 0, true_false: 0, short_answer: 0 });
+    const byLesson: Record<string, { total: number; multiple_choice: number; true_false: number; short_answer: number }> = {};
+    const byTopic: Record<string, { total: number; multiple_choice: number; true_false: number; short_answer: number }> = {};
+    const byFormat: Record<string, { total: number; byLesson: Record<string, number> }> = {
+      multiple_choice: { total: 0, byLesson: {} },
+      true_false: { total: 0, byLesson: {} },
+      short_answer: { total: 0, byLesson: {} },
+    };
+
+    for (const q of allQuestions) {
+      if (q.lesson) {
+        if (!byLesson[q.lesson]) byLesson[q.lesson] = empty();
+        byLesson[q.lesson].total++;
+        byLesson[q.lesson][q.type]++;
+      }
+      if (q.topic) {
+        if (!byTopic[q.topic]) byTopic[q.topic] = empty();
+        byTopic[q.topic].total++;
+        byTopic[q.topic][q.type]++;
+      }
+      if (byFormat[q.type]) {
+        byFormat[q.type].total++;
+        if (q.lesson) {
+          byFormat[q.type].byLesson[q.lesson] = (byFormat[q.type].byLesson[q.lesson] || 0) + 1;
+        }
+      }
+    }
+    return { byLesson, byTopic, byFormat };
+  }, [allQuestions]);
+
+  const activeScopeStats = useMemo(() => {
+    const zero = { total: 0, multiple_choice: 0, true_false: 0, short_answer: 0 };
+    if (!selection) return zero;
+    if (mode === 'lesson') return bankStats.byLesson[selection] || zero;
+    if (mode === 'topic') return bankStats.byTopic[selection] || zero;
+    return zero;
+  }, [mode, selection, bankStats]);
+
+  const availableCount = useMemo(() => {
+    if (!selection) return 0;
+    if (mode === 'lesson' || mode === 'topic') {
+      return selectedFormat === 'all'
+        ? activeScopeStats.total
+        : activeScopeStats[selectedFormat];
+    }
+    if (mode === 'format') {
+      const f = bankStats.byFormat[selection];
+      if (!f) return 0;
+      return selectedLessonForFormat ? (f.byLesson[selectedLessonForFormat] || 0) : f.total;
+    }
+    return 0;
+  }, [mode, selection, selectedFormat, selectedLessonForFormat, activeScopeStats, bankStats]);
 
   // ── Auto-match library file when selection changes ─────────────────────────
   // Include both Word and PDF files
@@ -85,16 +146,30 @@ export default function PracticeSetup() {
     }
   }, [useAI, autoMatchedFile, autoMatchDismissed]);
 
-  // Reset auto-match dismissed when selection changes
+  // Reset sub-filters & auto-match dismissed when selection or mode changes
   useEffect(() => {
     setAutoMatchDismissed(false);
     setSelectedLibraryFileId('');
+    setSelectedFormat('all');
+    setSelectedLessonForFormat('');
   }, [selection, mode]);
 
   const handleStart = () => {
     if (!selection) return;
-    const url = `/quiz?mode=${mode}&filter=${encodeURIComponent(selection)}&count=${questionCount}&useAI=${useAI}&libraryFileId=${selectedLibraryFileId}`;
-    navigate(url);
+    const params = new URLSearchParams({
+      mode,
+      filter: selection,
+      count: questionCount,
+      useAI: String(useAI),
+      libraryFileId: selectedLibraryFileId,
+    });
+    if ((mode === 'lesson' || mode === 'topic') && selectedFormat !== 'all') {
+      params.set('format', selectedFormat);
+    }
+    if (mode === 'format' && selectedLessonForFormat) {
+      params.set('lesson', selectedLessonForFormat);
+    }
+    navigate(`/quiz?${params.toString()}`);
   };
 
   const getFormatDisplay = (fmt: string) => {
@@ -266,61 +341,262 @@ export default function PracticeSetup() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[380px] overflow-y-auto pr-1 custom-scrollbar">
-            {(mode === 'lesson' ? lessons : mode === 'topic' ? topics : formats)
-              .filter(item => mode === 'format' || item.toLowerCase().includes(searchTerm.toLowerCase()))
-              .map(item => {
-                const isSelected = selection === item;
-                const hasLibraryMatch = mode !== 'format' && wordFiles.some(f => scoreMatch(f, item) >= 3);
-                const qCount = mode === 'lesson'
-                  ? questions.filter(q => q.lesson === item).length
-                  : mode === 'topic'
-                  ? questions.filter(q => q.topic === item).length
-                  : questions.filter(q => q.type === item).length;
+          {mode === 'lesson' ? (
+            <div className="space-y-4 max-h-[400px] overflow-y-auto pr-1 custom-scrollbar">
+              {KNTT_PARTS.map(part => {
+                const matchedLessons = part.lessons.filter(item =>
+                  item.toLowerCase().includes(searchTerm.toLowerCase())
+                );
+                if (matchedLessons.length === 0) return null;
+                const partTotal = matchedLessons.reduce(
+                  (sum, l) => sum + (bankStats.byLesson[l]?.total || 0),
+                  0
+                );
+                return (
+                  <div key={part.id} className="space-y-2">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-emerald-400/90">
+                        {part.title}
+                      </span>
+                      {partTotal > 0 && (
+                        <span className="text-[10px] font-bold text-slate-400">
+                          {partTotal} câu
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {matchedLessons.map(item => {
+                        const isSelected = selection === item;
+                        const hasLibraryMatch = wordFiles.some(f => scoreMatch(f, item) >= 3);
+                        const stats = bankStats.byLesson[item] || { total: 0, multiple_choice: 0, true_false: 0, short_answer: 0 };
+                        return (
+                          <button
+                            key={item}
+                            onClick={() => setSelection(item)}
+                            className="text-left p-3 rounded-xl transition-all text-sm font-medium flex flex-col gap-1.5"
+                            style={{
+                              border: `2px solid ${isSelected ? 'rgba(0,191,255,0.6)' : 'rgba(0,191,255,0.1)'}`,
+                              background: isSelected ? 'rgba(0,191,255,0.1)' : 'rgba(255,255,255,0.03)',
+                              color: isSelected ? '#00bfff' : 'rgba(203,213,225,0.85)',
+                              boxShadow: isSelected ? '0 0 12px rgba(0,191,255,0.1)' : 'none',
+                            }}
+                          >
+                            <div className="flex items-start justify-between gap-2 w-full">
+                              <span className="flex-1 leading-snug">{item}</span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {stats.total > 0 && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-800/90 text-cyan-300 border border-cyan-500/20">
+                                    {stats.total} câu
+                                  </span>
+                                )}
+                                {hasLibraryMatch && (
+                                  <span title="Có tài liệu thư viện phù hợp">
+                                    <Library size={11} style={{ color: 'rgba(168,85,247,0.7)' }} />
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {stats.total > 0 && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {stats.multiple_choice > 0 && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/20">
+                                    TN: {stats.multiple_choice}
+                                  </span>
+                                )}
+                                {stats.true_false > 0 && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-300 border border-teal-500/20">
+                                    Đ/S: {stats.true_false}
+                                  </span>
+                                )}
+                                {stats.short_answer > 0 && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/20">
+                                    TLN: {stats.short_answer}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[380px] overflow-y-auto pr-1 custom-scrollbar">
+              {(mode === 'topic' ? topics : formats)
+                .filter(item => mode === 'format' || item.toLowerCase().includes(searchTerm.toLowerCase()))
+                .map(item => {
+                  const isSelected = selection === item;
+                  const hasLibraryMatch = mode !== 'format' && wordFiles.some(f => scoreMatch(f, item) >= 3);
+                  const topicStat = mode === 'topic' ? (bankStats.byTopic[item] || { total: 0, multiple_choice: 0, true_false: 0, short_answer: 0 }) : null;
+                  const qCount = mode === 'topic'
+                    ? (topicStat?.total || 0)
+                    : (bankStats.byFormat[item]?.total || 0);
+                  const formatPartLabel = item === 'multiple_choice' ? 'Phần I' : item === 'true_false' ? 'Phần II' : 'Phần III';
+                  return (
+                    <button
+                      key={item}
+                      onClick={() => setSelection(item)}
+                      className="text-left p-3.5 rounded-xl transition-all text-sm font-medium flex flex-col gap-1.5"
+                      style={{
+                        border: `2px solid ${isSelected ? 'rgba(0,191,255,0.6)' : item === 'true_false' && mode === 'format' ? 'rgba(20,184,166,0.35)' : 'rgba(0,191,255,0.1)'}`,
+                        background: isSelected ? 'rgba(0,191,255,0.1)' : 'rgba(255,255,255,0.03)',
+                        color: isSelected ? '#00bfff' : 'rgba(203,213,225,0.8)',
+                        boxShadow: isSelected ? '0 0 12px rgba(0,191,255,0.1)' : 'none',
+                      }}
+                    >
+                      <div className="flex items-center gap-2 w-full">
+                        {item === 'true_false' && mode === 'format' && (
+                          <CheckSquare size={14} style={{ color: '#14b8a6', flexShrink: 0 }} />
+                        )}
+                        <span className="flex-1">{mode === 'format' ? getFormatDisplay(item) : item}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {qCount > 0 && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-800/90 text-cyan-300 border border-cyan-500/20">
+                              {qCount} câu
+                            </span>
+                          )}
+                          {mode === 'format' && (
+                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full"
+                              style={{
+                                background: item === 'true_false' ? 'rgba(20,184,166,0.2)' : item === 'short_answer' ? 'rgba(245,158,11,0.2)' : 'rgba(14,165,233,0.2)',
+                                color: item === 'true_false' ? '#14b8a6' : item === 'short_answer' ? '#fbbf24' : '#38bdf8',
+                              }}>{formatPartLabel}</span>
+                          )}
+                          {hasLibraryMatch && mode === 'topic' && (
+                            <span title="Có tài liệu thư viện phù hợp">
+                              <Library size={11} style={{ color: 'rgba(168,85,247,0.7)' }} />
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {topicStat && topicStat.total > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {topicStat.multiple_choice > 0 && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/20">
+                              TN: {topicStat.multiple_choice}
+                            </span>
+                          )}
+                          {topicStat.true_false > 0 && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-300 border border-teal-500/20">
+                              Đ/S: {topicStat.true_false}
+                            </span>
+                          )}
+                          {topicStat.short_answer > 0 && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/20">
+                              TLN: {topicStat.short_answer}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+        </div>
+
+        {/* Sub-filter: Chọn dạng thức theo bài học / chủ đề */}
+        {selection && (mode === 'lesson' || mode === 'topic') && (
+          <div className="rounded-xl p-3.5 space-y-2.5" style={{ background: 'rgba(0,0,0,0.25)', border: '1px solid rgba(0,191,255,0.15)' }}>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-black uppercase tracking-widest text-cyan-400">
+                ◈ Lọc theo dạng thức câu hỏi
+              </label>
+              <span className="text-[10px] font-bold text-slate-400">
+                Tổng: {activeScopeStats.total} câu
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {([
+                { val: 'all', label: 'Tất cả dạng thức', count: activeScopeStats.total, accent: '#00bfff' },
+                { val: 'multiple_choice', label: 'Phần I: Trắc nghiệm', count: activeScopeStats.multiple_choice, accent: '#38bdf8' },
+                { val: 'true_false', label: 'Phần II: Đúng/Sai', count: activeScopeStats.true_false, accent: '#14b8a6' },
+                { val: 'short_answer', label: 'Phần III: Trả lời ngắn', count: activeScopeStats.short_answer, accent: '#fbbf24' },
+              ] as const).map(opt => {
+                const isSelectedFmt = selectedFormat === opt.val;
+                const isDisabled = !useAI && opt.val !== 'all' && opt.count === 0;
                 return (
                   <button
-                    key={item}
-                    onClick={() => setSelection(item)}
-                    className="text-left p-3.5 rounded-xl transition-all text-sm font-medium flex items-center gap-2"
+                    key={opt.val}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => setSelectedFormat(opt.val)}
+                    className="p-2.5 rounded-xl text-left transition-all disabled:opacity-35 disabled:cursor-not-allowed"
                     style={{
-                      border: `2px solid ${isSelected ? 'rgba(0,191,255,0.6)' : item === 'true_false' && mode === 'format' ? 'rgba(20,184,166,0.35)' : 'rgba(0,191,255,0.1)'}`,
-                      background: isSelected ? 'rgba(0,191,255,0.1)' : 'rgba(255,255,255,0.03)',
-                      color: isSelected ? '#00bfff' : 'rgba(203,213,225,0.8)',
-                      boxShadow: isSelected ? '0 0 12px rgba(0,191,255,0.1)' : 'none',
+                      border: `1.5px solid ${isSelectedFmt ? opt.accent : 'rgba(148,163,184,0.18)'}`,
+                      background: isSelectedFmt ? 'rgba(0,191,255,0.12)' : 'rgba(255,255,255,0.02)',
                     }}
                   >
-                    {item === 'true_false' && mode === 'format' && (
-                      <CheckSquare size={14} style={{ color: '#14b8a6', flexShrink: 0 }} />
-                    )}
-                    <span className="flex-1">{mode === 'format' ? getFormatDisplay(item) : item}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {qCount > 0 && (
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-800/90 text-cyan-300 border border-cyan-500/20">
-                          {qCount} câu
-                        </span>
-                      )}
-                      {item === 'true_false' && mode === 'format' && (
-                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full"
-                          style={{ background: 'rgba(20,184,166,0.2)', color: '#14b8a6' }}>Phần II</span>
-                      )}
-                      {hasLibraryMatch && (mode as string) !== 'format' && (
-                        <span title="Có tài liệu thư viện phù hợp">
-                          <Library size={11} style={{ color: 'rgba(168,85,247,0.7)' }} />
-                        </span>
-                      )}
+                    <div className="text-[11px] font-bold leading-tight" style={{ color: isSelectedFmt ? opt.accent : '#cbd5e1' }}>
+                      {opt.label}
+                    </div>
+                    <div className="text-[10px] font-semibold mt-1 text-slate-400">
+                      {opt.count} câu
                     </div>
                   </button>
                 );
               })}
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* Sub-filter: Lọc theo bài học khi đang ở chế độ Theo dạng thức */}
+        {selection && mode === 'format' && (
+          <div className="rounded-xl p-3.5 space-y-2" style={{ background: 'rgba(0,0,0,0.25)', border: '1px solid rgba(0,191,255,0.15)' }}>
+            <label className="block text-xs font-black uppercase tracking-widest text-cyan-400">
+              ◈ Lọc theo bài học (tùy chọn)
+            </label>
+            <select
+              value={selectedLessonForFormat}
+              onChange={e => setSelectedLessonForFormat(e.target.value)}
+              className="w-full p-2.5 rounded-xl text-xs sm:text-sm outline-none transition-all"
+              style={{
+                background: 'rgba(0,0,0,0.45)',
+                border: '1px solid rgba(0,191,255,0.2)',
+                color: '#e2e8f0',
+              }}
+            >
+              <option value="">
+                Tất cả bài học ({bankStats.byFormat[selection]?.total || 0} câu)
+              </option>
+              {KNTT_PARTS.map(part => {
+                const partLessons = part.lessons.filter(
+                  l => useAI || (bankStats.byFormat[selection]?.byLesson[l] || 0) > 0
+                );
+                if (partLessons.length === 0) return null;
+                return (
+                  <optgroup key={part.id} label={part.title}>
+                    {partLessons.map(l => {
+                      const cnt = bankStats.byFormat[selection]?.byLesson[l] || 0;
+                      return (
+                        <option key={l} value={l}>
+                          {l} ({cnt} câu)
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                );
+              })}
+            </select>
+          </div>
+        )}
 
         {/* Question count */}
         <div>
-          <label className="block text-xs font-black uppercase tracking-widest mb-2"
-            style={{ color: 'rgba(0,191,255,0.5)' }}>
-            ◈ Số lượng câu hỏi
-          </label>
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-xs font-black uppercase tracking-widest"
+              style={{ color: 'rgba(0,191,255,0.5)' }}>
+              ◈ Số lượng câu hỏi
+            </label>
+            {selection && !useAI && (
+              <span className="text-[11px] font-bold text-emerald-400">
+                Ngân hàng có {availableCount} câu phù hợp
+              </span>
+            )}
+          </div>
           <select
             value={questionCount}
             onChange={e => setQuestionCount(e.target.value)}
@@ -335,7 +611,7 @@ export default function PracticeSetup() {
             <option value="20">20 câu</option>
             <option value="30">30 câu</option>
             <option value="40">40 câu</option>
-            <option value="all">Tất cả</option>
+            <option value="all">Tất cả{selection && !useAI ? ` (${availableCount} câu)` : ''}</option>
           </select>
         </div>
 

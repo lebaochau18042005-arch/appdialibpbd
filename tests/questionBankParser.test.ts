@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import mammoth from 'mammoth';
+import {
+  parseQuestionBankFromHtml,
+  parseQuestionBankFromText,
+  splitShortAnswerValueAndUnit,
+  getTopicForLesson,
+} from '../src/utils/questionBankParser.ts';
+
+test('splitShortAnswerValueAndUnit extracts numeric answer and unit cleanly', () => {
+  assert.deepEqual(splitShortAnswerValueAndUnit('14 giờ'), { value: '14', unit: 'giờ' });
+  assert.deepEqual(splitShortAnswerValueAndUnit('90,1%'), { value: '90,1', unit: '%' });
+  assert.deepEqual(splitShortAnswerValueAndUnit('2 275 m'), { value: '2275', unit: 'm' });
+  assert.deepEqual(splitShortAnswerValueAndUnit('14,6 điểm phần trăm'), { value: '14,6', unit: 'điểm phần trăm' });
+  assert.deepEqual(splitShortAnswerValueAndUnit('-3,5'), { value: '-3,5' });
+});
+
+test('parseQuestionBankFromText parses single-lesson upload across all 3 formats with bottom answer key', () => {
+  const sampleText = `
+I. Trắc nghiệm nhiều lựa chọn
+Câu 1. Dân số nước ta hiện nay có đặc điểm nào sau đây?
+A. Quy mô dân số nhỏ.
+B. Quy mô dân số đông, nhiều thành phần dân tộc.
+C. Tỉ lệ gia tăng tự nhiên ngày càng tăng mạnh.
+D. Phân bố hoàn toàn đồng đều giữa các vùng.
+
+Câu 2. Vùng nào sau đây có mật độ dân số cao nhất nước ta?
+A. Tây Nguyên.
+B. Trung du và miền núi Bắc Bộ.
+C. Đồng bằng sông Hồng.
+D. Duyên hải Nam Trung Bộ.
+
+II. Trắc nghiệm Đúng/Sai
+Câu 1. Cho thông tin sau:
+Quy mô dân số Việt Nam vượt mốc 100 triệu người, cơ cấu dân số đang có xu hướng già hóa nhanh.
+a) Việt Nam thuộc nhóm các nước đông dân hàng đầu khu vực Đông Nam Á. (Đ)
+b) Tỉ lệ người trên 60 tuổi ở nước ta đang giảm dần. (S)
+c) Dân số đông tạo ra thị trường tiêu thụ rộng lớn. (Đ)
+d) Quá trình già hóa dân số không ảnh hưởng tới an sinh xã hội. (S)
+
+III. Trả lời ngắn
+Câu 1. Năm 2024, diện tích tự nhiên vùng A là 20 000 km², dân số là 10 triệu người. Tính mật độ dân số (người/km²).
+Đáp số: 500 người/km²
+
+ĐÁP ÁN
+1.B 2.C
+`;
+
+  const result = parseQuestionBankFromText(sampleText, {
+    defaultLesson: 'Bài 7: Dân số Việt Nam',
+    defaultFormat: 'auto',
+    idPrefix: 'b7_test',
+  });
+
+  assert.equal(result.stats.total, 4);
+  assert.equal(result.stats.multiple_choice, 2);
+  assert.equal(result.stats.true_false, 1);
+  assert.equal(result.stats.short_answer, 1);
+  assert.equal(result.stats.missingAnswers, 0);
+
+  for (const q of result.questions) {
+    assert.equal(q.lesson, 'Bài 7: Dân số Việt Nam');
+    assert.equal(q.topic, getTopicForLesson('Bài 7: Dân số Việt Nam'));
+    assert.equal(q.topic, 'Địa lí dân cư');
+  }
+
+  const mc1 = result.questions[0];
+  assert.equal(mc1.type, 'multiple_choice');
+  assert.equal(mc1.correctAnswerIndex, 1);
+
+  const mc2 = result.questions[1];
+  assert.equal(mc2.type, 'multiple_choice');
+  assert.equal(mc2.correctAnswerIndex, 2);
+
+  const tf1 = result.questions[2];
+  assert.equal(tf1.type, 'true_false');
+  assert.deepEqual(tf1.statements.map(s => s.isTrue), [true, false, true, false]);
+
+  const sa1 = result.questions[3];
+  assert.equal(sa1.type, 'short_answer');
+  assert.equal(sa1.correctAnswer, '500');
+  assert.equal(sa1.unit, 'người/km²');
+});
+
+test('parseQuestionBankFromHtml detects underlined option answers in Word HTML', () => {
+  const html = `
+    <p>Câu 1. Thủ đô của Việt Nam là</p>
+    <p>A. Hải Phòng.</p>
+    <p>B. Đà Nẵng.</p>
+    <p><u>C.</u> Hà Nội.</p>
+    <p>D. Cần Thơ.</p>
+  `;
+  const result = parseQuestionBankFromHtml(html, {
+    defaultLesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
+    defaultFormat: 'multiple_choice',
+    idPrefix: 'u_test',
+  });
+  assert.equal(result.stats.total, 1);
+  assert.equal(result.stats.matchedAnswers, 1);
+  const q = result.questions[0];
+  assert.equal(q.type, 'multiple_choice');
+  assert.equal(q.correctAnswerIndex, 2);
+});
+
+test('parseQuestionBankFromHtml parses full real CAUHOITN.docx + dapantunhien.docx with 100% accuracy', async () => {
+  const qRes = await mammoth.convertToHtml({ path: 'cauhoitheobaivadangthuc/CAUHOITN.docx' });
+  const aRes = await mammoth.convertToHtml({ path: 'cauhoitheobaivadangthuc/dapantunhien.docx' });
+
+  const parsed = parseQuestionBankFromHtml(qRes.value, {
+    defaultLesson: 'auto',
+    defaultFormat: 'auto',
+    answerHtml: aRes.value,
+    idPrefix: 'real_docx_test',
+  });
+
+  assert.equal(parsed.stats.total, 146);
+  assert.equal(parsed.stats.multiple_choice, 104);
+  assert.equal(parsed.stats.true_false, 22);
+  assert.equal(parsed.stats.short_answer, 20);
+  assert.equal(parsed.stats.matchedAnswers, 146);
+  assert.equal(parsed.stats.missingAnswers, 0);
+  assert.equal(parsed.warnings.length, 0);
+  assert.equal(parsed.stats.byLesson['Bài 1: Vị trí địa lí và phạm vi lãnh thổ'], 40);
+  assert.equal(parsed.stats.byLesson['Bài 2: Thiên nhiên nhiệt đới ẩm gió mùa'], 42);
+  assert.equal(parsed.stats.byLesson['Bài 3: Sự phân hoá đa dạng của thiên nhiên'], 40);
+  assert.equal(parsed.stats.byLesson['Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường'], 24);
+});
