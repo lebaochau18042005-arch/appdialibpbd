@@ -1,7 +1,9 @@
 import { Question } from './types';
-import { KNTT_LESSONS, KNTT_TOPICS, KNTT_PARTS, remapQuestionToKNTT } from './utils/knttCurriculum';
+import { KNTT_LESSONS, KNTT_TOPICS, KNTT_PARTS, KNTT_GRADE10_PARTS, KNTT_GRADE11_PARTS, KNTT_GRADE12_PARTS, remapQuestionToKNTT } from './utils/knttCurriculum';
 import { naturalGeographyQuestions } from './data/naturalGeographyQuestions';
-export { KNTT_LESSONS, KNTT_TOPICS, KNTT_PARTS, naturalGeographyQuestions };
+import { grade10Questions } from './data/grade10Questions';
+import { grade11Questions } from './data/grade11Questions';
+export { KNTT_LESSONS, KNTT_TOPICS, KNTT_PARTS, KNTT_GRADE10_PARTS, KNTT_GRADE11_PARTS, KNTT_GRADE12_PARTS, naturalGeographyQuestions, grade10Questions, grade11Questions };
 
 const rawQuestions: Question[] = [
   // --- PHẦN 1: TRẮC NGHIỆM KHÁCH QUAN ---
@@ -161,7 +163,7 @@ const rawQuestions: Question[] = [
     text: 'Vùng chuyên canh cây công nghiệp lớn nhất nước ta là',
     options: [
       'Đông Nam Bộ.',
-      'Tây Nguyên.',
+      'Nam Trung Bộ.',
       'Trung du và miền núi phía Bắc.',
       'Đồng bằng sông Cửu Long.'
     ],
@@ -445,8 +447,8 @@ const rawQuestions: Question[] = [
     type: 'multiple_choice',
     text: 'Ý nghĩa chủ yếu của việc phát triển các tuyến đường ngang ở Nam Trung Bộ là',
     options: [
-      'mở rộng giao lưu với Tây Nguyên và các nước láng giềng.',
-      'thúc đẩy sự phát triển kinh tế - xã hội của các huyện phía tây.',
+      'mở rộng giao lưu giữa vùng duyên hải với khu vực cao nguyên phía tây và các nước láng giềng.',
+      'thúc đẩy sự phát triển kinh tế - xã hội của các địa phương phía tây.',
       'tạo điều kiện khai thác tiềm năng kinh tế biển.',
       'nâng cao vai trò trung chuyển của vùng trên cả nước.'
     ],
@@ -800,7 +802,7 @@ const rawQuestions: Question[] = [
     cognitiveLevel: 'Vận dụng'
   },
   {
-    id: 'mc35',
+    id: 'mc35_b',
     type: 'multiple_choice',
     text: 'Tác động quan trọng nhất của Biển Đông đến khí hậu nước ta là',
     options: [
@@ -835,7 +837,7 @@ const rawQuestions: Question[] = [
     text: 'Ngành chăn nuôi lợn ở nước ta tập trung nhiều nhất ở',
     options: [
       'Đồng bằng sông Hồng và Đồng bằng sông Cửu Long.',
-      'Trung du và miền núi phía Bắc và Tây Nguyên.',
+      'Trung du và miền núi phía Bắc và Bắc Trung Bộ.',
       'Bắc Trung Bộ và Nam Trung Bộ.',
       'Đông Nam Bộ và Đồng bằng sông Cửu Long.'
     ],
@@ -1036,7 +1038,7 @@ const rawQuestions: Question[] = [
     type: 'multiple_choice',
     text: 'Gió mùa Tây Nam khi thổi vào nước ta gây mưa lớn cho khu vực nào sau đây?',
     options: [
-      'Nam Bộ và Tây Nguyên.',
+      'Nam Bộ và khu vực Tây Nguyên (Nam Trung Bộ).',
       'Đồng bằng sông Hồng.',
       'Trung du và miền núi phía Bắc.',
       'Bắc Trung Bộ.'
@@ -1174,7 +1176,7 @@ const rawQuestions: Question[] = [
       'đảm đương phần lớn khối lượng luân chuyển hàng hóa xuất nhập khẩu quốc tế.',
       'vận chuyển hành khách và hàng hóa Bắc - Nam với khối lượng lớn.',
       'phục vụ nhu cầu đi lại của người dân giữa các đảo và đất liền.',
-      'thúc đẩy sự phát triển kinh tế của các huyện đảo tiền tiêu.'
+      'thúc đẩy sự phát triển kinh tế của các đặc khu, đảo tiền tiêu.'
     ],
     correctAnswerIndex: 0,
     topic: 'Địa lí các ngành kinh tế',
@@ -3044,7 +3046,7 @@ const rawQuestions: Question[] = [
   {
     id: 'mc141',
     type: 'multiple_choice',
-    text: 'Thế mạnh để chăn nuôi gia súc của vùng Trung du và miền núi Bắc Bộ là',
+    text: 'Thế mạnh để chăn nuôi gia súc của vùng Trung du và miền núi phía Bắc là',
     options: [
       'mùa đông lạnh nhất cả nước.',
       'diện tích đồng cỏ lớn.',
@@ -4627,12 +4629,12 @@ const rawQuestions: Question[] = [
   {
     id: 'bieu_do_1',
     type: 'true_false',
-    text: 'Cho biểu đồ thể hiện sản lượng lúa phân theo vùng của Việt Nam năm 2023. Hãy xem xét các nhận định sau:',
-    context: '**BIỂU ĐỒ TRÒN – Cơ cấu sản lượng lúa phân theo vùng năm 2023 (%)**\n*(Số liệu để vẽ biểu đồ – thí sinh đọc và phân tích)*\n\n| Vùng | Tỉ trọng (%) |\n|---|---|\n| Đồng bằng sông Cửu Long | 54,5 |\n| Đồng bằng sông Hồng | 15,0 |\n| Bắc Trung Bộ | 8,2 |\n| Duyên hải Nam Trung Bộ | 6,1 |\n| Trung du và MN phía Bắc | 8,7 |\n| Tây Nguyên | 3,2 |\n| Đông Nam Bộ | 4,3 |\n\n> **Gợi ý:** Tổng = 100%. Vẽ biểu đồ tròn thể hiện cơ cấu (tỉ lệ %).',
+    text: 'Cho biểu đồ thể hiện sản lượng lúa phân theo 6 vùng kinh tế của Việt Nam năm 2023. Hãy xem xét các nhận định sau:',
+    context: '**BIỂU ĐỒ TRÒN – Cơ cấu sản lượng lúa phân theo 6 vùng kinh tế năm 2023 (%)**\n*(Số liệu quy đổi theo 6 vùng kinh tế mới – thí sinh đọc và phân tích)*\n\n| Vùng | Tỉ trọng (%) |\n|---|---|\n| Đồng bằng sông Cửu Long | 54,5 |\n| Đồng bằng sông Hồng | 15,0 |\n| Nam Trung Bộ | 9,3 |\n| Trung du và MN phía Bắc | 8,7 |\n| Bắc Trung Bộ | 8,2 |\n| Đông Nam Bộ | 4,3 |\n\n> **Gợi ý:** Tổng = 100%. Vẽ biểu đồ tròn thể hiện cơ cấu (tỉ lệ %).',
     topic: 'Thực hành kĩ năng địa lí',
     lesson: 'Vấn đề phát triển nông nghiệp, lâm nghiệp và thuỷ sản',
     cognitiveLevel: 'Vận dụng',
-    explanation: 'ĐBSCL chiếm 54,5% — trên 50% → đây là vùng sản xuất lúa lớn nhất cả nước (hơn 50%). Biểu đồ thích hợp để thể hiện CƠ CẤU (%) là biểu đồ TRÒN hoặc miền. ĐBSH đứng thứ 2 (15%). Tây Nguyên có tỉ trọng thấp nhất (3,2%). Không thể dùng biểu đồ đường để thể hiện cơ cấu tại MỘT thời điểm.',
+    explanation: 'ĐBSCL chiếm 54,5% — trên 50% → đây là vùng sản xuất lúa lớn nhất cả nước (hơn 50%). Biểu đồ thích hợp để thể hiện CƠ CẤU (%) là biểu đồ TRÒN hoặc miền. ĐBSH đứng thứ 2 (15,0%). Theo 6 vùng kinh tế mới (TT 17/2025), Đông Nam Bộ có tỉ trọng thấp nhất (4,3%). Không thể dùng biểu đồ đường để thể hiện cơ cấu tại MỘT thời điểm.',
     tips: 'Cơ cấu tại một thời điểm → biểu đồ TRÒN. Cơ cấu nhiều thời điểm → biểu đồ MIỀN.',
     mnemonics: 'Một thời điểm = Tròn; Nhiều thời điểm = Miền; Số lượng qua nhiều năm = Cột hoặc Đường',
     statements: [
@@ -4832,38 +4834,38 @@ const rawQuestions: Question[] = [
   {
     id: 'kntt_b1_mc2',
     type: 'multiple_choice',
-    text: 'Điểm cực Đông trên đất liền nước ta nằm tại xã Vạn Thạnh, huyện Vạn Ninh thuộc tỉnh nào sau đây?',
-    options: ['Khánh Hòa.', 'Phú Yên.', 'Ninh Thuận.', 'Bình Định.'],
+    text: 'Điểm cực Đông trên đất liền nước ta (Mũi Đôi, kinh độ 109°28\'Đ) thuộc địa phận của tỉnh nào sau đây?',
+    options: ['Khánh Hòa.', 'Đắk Lắk.', 'Gia Lai.', 'Lâm Đồng.'],
     correctAnswerIndex: 0,
     topic: 'Địa lí tự nhiên',
     lesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
     cognitiveLevel: 'Nhận biết',
-    explanation: 'Điểm cực Đông trên đất liền nước ta có kinh độ 109°28\'Đ tại mũi Đôi, xã Vạn Thạnh, huyện Vạn Ninh, tỉnh Khánh Hòa.',
-    tips: 'Cực Đông: Mũi Đôi, Vạn Ninh, Khánh Hòa (109°28\'Đ)'
+    explanation: 'Điểm cực Đông trên đất liền nước ta có kinh độ 109°28\'Đ tại Mũi Đôi (xã Đại Lãnh, khu vực Vạn Thạnh trước đây), tỉnh Khánh Hòa (sau sáp nhập 1/7/2025 gồm Khánh Hòa + Ninh Thuận).',
+    tips: 'Cực Đông: Mũi Đôi, tỉnh Khánh Hòa (109°28\'Đ)'
   },
   {
     id: 'kntt_b1_mc3',
     type: 'multiple_choice',
-    text: 'Điểm cực Tây trên đất liền nước ta nằm tại xã Sín Thầu, huyện Mường Nhé thuộc tỉnh nào sau đây?',
+    text: 'Điểm cực Tây trên đất liền nước ta nằm tại xã Sín Thầu thuộc tỉnh nào sau đây?',
     options: ['Điện Biên.', 'Lai Châu.', 'Sơn La.', 'Lào Cai.'],
     correctAnswerIndex: 0,
     topic: 'Địa lí tự nhiên',
     lesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
     cognitiveLevel: 'Nhận biết',
-    explanation: 'Điểm cực Tây trên đất liền nước ta có kinh độ 102°09\'Đ tại A Pa Chải, xã Sín Thầu, huyện Mường Nhé, tỉnh Điện Biên.',
-    tips: 'Cực Tây: A Pa Chải, Mường Nhé, Điện Biên (102°09\'Đ)'
+    explanation: 'Điểm cực Tây trên đất liền nước ta có kinh độ 102°09\'Đ tại A Pa Chải, xã Sín Thầu, tỉnh Điện Biên (tỉnh Điện Biên giữ nguyên địa giới và áp dụng chính quyền địa phương 2 cấp từ 1/7/2025).',
+    tips: 'Cực Tây: A Pa Chải, xã Sín Thầu, tỉnh Điện Biên (102°09\'Đ)'
   },
   {
     id: 'kntt_b1_mc4',
     type: 'multiple_choice',
     text: 'Điểm cực Nam trên đất liền nước ta (vĩ độ 8°34\'B) thuộc địa phận của tỉnh nào sau đây?',
-    options: ['Cà Mau.', 'Kiên Giang.', 'Bạc Liêu.', 'Sóc Trăng.'],
+    options: ['Cà Mau.', 'An Giang.', 'Cần Thơ.', 'Vĩnh Long.'],
     correctAnswerIndex: 0,
     topic: 'Địa lí tự nhiên',
     lesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
     cognitiveLevel: 'Nhận biết',
-    explanation: 'Điểm cực Nam trên đất liền nước ta ở vĩ độ 8°34\'B tại xã Đất Mũi, huyện Ngọc Hiển, tỉnh Cà Mau.',
-    tips: 'Cực Nam: Đất Mũi, Ngọc Hiển, Cà Mau (8°34\'B)'
+    explanation: 'Điểm cực Nam trên đất liền nước ta ở vĩ độ 8°34\'B tại xã Đất Mũi, tỉnh Cà Mau (tỉnh Cà Mau mới từ 1/7/2025 gồm Cà Mau + Bạc Liêu).',
+    tips: 'Cực Nam: xã Đất Mũi, tỉnh Cà Mau (8°34\'B)'
   },
   {
     id: 'kntt_b1_mc5',
@@ -4882,17 +4884,17 @@ const rawQuestions: Question[] = [
     type: 'multiple_choice',
     text: 'Đường bờ biển nước ta dài 3.260 km kéo dài liên tục từ điểm đầu ở phía Bắc đến điểm cuối ở phía Tây Nam là',
     options: [
-      'từ Móng Cái (Quảng Ninh) đến Hà Tiên (Kiên Giang).',
+      'từ Móng Cái (Quảng Ninh) đến Hà Tiên (An Giang).',
       'từ Hải Phòng đến Mũi Cà Mau.',
       'từ Móng Cái (Quảng Ninh) đến Đất Mũi (Cà Mau).',
-      'từ Hòn Gai (Quảng Ninh) đến Rạch Giá (Kiên Giang).'
+      'từ Hạ Long (Quảng Ninh) đến Rạch Giá (An Giang).'
     ],
     correctAnswerIndex: 0,
     topic: 'Địa lí tự nhiên',
     lesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
     cognitiveLevel: 'Nhận biết',
-    explanation: 'Bờ biển nước ta cong hình chữ S, dài 3.260 km chạy từ thành phố Móng Cái (tỉnh Quảng Ninh) đến thành phố Hà Tiên (tỉnh Kiên Giang).',
-    tips: 'Đường bờ biển: Móng Cái (Quảng Ninh) → Hà Tiên (Kiên Giang)'
+    explanation: 'Bờ biển nước ta cong hình chữ S, dài 3.260 km chạy từ khu vực Móng Cái (tỉnh Quảng Ninh) đến khu vực Hà Tiên (tỉnh An Giang mới – sau khi Kiên Giang hợp nhất vào An Giang từ 1/7/2025).',
+    tips: 'Đường bờ biển: Móng Cái (Quảng Ninh) → Hà Tiên (An Giang mới)'
   },
   {
     id: 'kntt_b1_mc7',
@@ -5072,8 +5074,8 @@ const rawQuestions: Question[] = [
     topic: 'Địa lí tự nhiên',
     lesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
     cognitiveLevel: 'Thông hiểu',
-    explanation: 'Điện Biên là tỉnh duy nhất giáp cả Lào và Trung Quốc. Đường bờ biển dài 3.260 km đi qua 28 tỉnh/thành phố giáp biển (không phải toàn bộ các tỉnh thành).',
-    tips: '28 tỉnh/thành giáp biển. Tỉnh Điện Biên giáp cả Lào và TQ.',
+    explanation: 'Điện Biên là tỉnh giáp cả Lào và Trung Quốc. Đường bờ biển dài 3.260 km đi qua 21/34 tỉnh, thành phố trực thuộc Trung ương sau sắp xếp đơn vị hành chính 1/7/2025 (không phải toàn bộ các tỉnh thành).',
+    tips: 'Sau 1/7/2025: 21/34 tỉnh, thành phố giáp biển. Tỉnh Điện Biên giáp cả Lào và TQ.',
     statements: [
       { id: 'kntt_b1_tf4_a', text: 'a) Tỉnh Điện Biên là tỉnh duy nhất trên đất liền nước ta có đường biên giới tiếp giáp với cả Lào và Trung Quốc.', isTrue: true },
       { id: 'kntt_b1_tf4_b', text: 'b) Đường bờ biển nước ta kéo dài 3.260 km đi qua toàn bộ các tỉnh và thành phố của cả nước.', isTrue: false },
@@ -5122,14 +5124,14 @@ const rawQuestions: Question[] = [
   {
     id: 'kntt_b1_sa4',
     type: 'short_answer',
-    text: 'Tính đến nay, nước ta có bao nhiêu tỉnh, thành phố trực thuộc Trung ương giáp biển (dọc theo bờ biển dài 3.260 km)?',
-    correctAnswer: '28',
+    text: 'Sau sắp xếp đơn vị hành chính cấp tỉnh từ 1/7/2025 (còn 34 đơn vị hành chính cấp tỉnh), nước ta có bao nhiêu tỉnh, thành phố trực thuộc Trung ương giáp biển (dọc theo bờ biển dài 3.260 km)?',
+    correctAnswer: '21',
     unit: 'tỉnh/thành',
     topic: 'Địa lí tự nhiên',
     lesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
     cognitiveLevel: 'Nhận biết',
-    explanation: 'Nước ta có 28 tỉnh, thành phố trực thuộc Trung ương có đường bờ biển tiếp giáp Biển Đông (từ Quảng Ninh đến Kiên Giang).',
-    tips: 'Có đúng 28 tỉnh/thành phố giáp biển'
+    explanation: 'Theo Nghị quyết 202/2025/QH15 (hiệu lực 1/7/2025), cả nước có 34 đơn vị hành chính cấp tỉnh, trong đó có 21 tỉnh, thành phố trực thuộc Trung ương giáp Biển Đông (từ Quảng Ninh đến An Giang mới).',
+    tips: 'Sau 1/7/2025: 34 tỉnh/thành (6 TP TW + 28 tỉnh), trong đó có 21 tỉnh/thành giáp biển'
   }
 ];
 
@@ -5141,6 +5143,9 @@ export const questions: Question[] = [
   // Ngân hàng 146 câu hỏi Địa lí tự nhiên (Bài 1, Bài 2, Bài 3, Bài 5 & Thiên tai)
   // Giữ nguyên phân loại bài học và dạng thức chuẩn đã thẩm định
   ...naturalGeographyQuestions,
+  // Ngân hàng câu hỏi trọng tâm ôn thi 2026: Địa lí 11 (36 câu) & Địa lí 10 (36 câu)
+  ...grade11Questions,
+  ...grade10Questions,
 ];
 
 export const topics = KNTT_TOPICS;

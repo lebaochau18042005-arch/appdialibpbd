@@ -6,7 +6,7 @@ import {
   Eye, EyeOff, ClipboardPaste, Edit3, ShieldAlert, Check
 } from 'lucide-react';
 import { Question, QuestionType } from '../../types';
-import { KNTT_PARTS } from '../../utils/knttCurriculum';
+import { KNTT_PARTS, GradeLevel, getLessonGrade, getPartsByGrade } from '../../utils/knttCurriculum';
 import {
   parseQuestionBankFromHtml,
   parseQuestionBankFromText,
@@ -90,6 +90,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
   const [subTab, setSubTab] = useState<'upload' | 'manage'>('upload');
 
   // ── Upload Form States ──
+  const [selectedGrade, setSelectedGrade] = useState<'auto' | GradeLevel>('auto');
   const [selectedLesson, setSelectedLesson] = useState<string>('auto');
   const [selectedFormat, setSelectedFormat] = useState<'auto' | QuestionType>('auto');
   const [questionFile, setQuestionFile] = useState<File | null>(null);
@@ -110,6 +111,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
 
   // ── Manage Bank States ──
   const [manageBatchId, setManageBatchId] = useState<string>('all');
+  const [manageGrade, setManageGrade] = useState<'all' | GradeLevel>('all');
   const [manageLesson, setManageLesson] = useState<string>('all');
   const [manageFormat, setManageFormat] = useState<'all' | QuestionType>('all');
   const [manageSource, setManageSource] = useState<'all' | 'custom' | 'default'>('all');
@@ -234,6 +236,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
       const opts = {
         defaultLesson: selectedLesson,
         defaultFormat: selectedFormat,
+        preferredGrade: selectedGrade,
         answerHtml,
         answerText,
         idPrefix: `gv_${Date.now().toString(36)}`,
@@ -592,6 +595,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
       if (manageBatchId !== 'all' && qBatchId !== manageBatchId) return false;
       if (manageSource === 'custom' && !isCustom) return false;
       if (manageSource === 'default' && isCustom) return false;
+      if (manageGrade !== 'all' && getLessonGrade(q.lesson, q.topic) !== manageGrade) return false;
       if (manageLesson !== 'all' && q.lesson !== manageLesson) return false;
       if (manageFormat !== 'all' && q.type !== manageFormat) return false;
       if (manageOnlySuspect && !q.needsAnswerReview && !allSuspectQuestionIds.has(q.id)) return false;
@@ -603,7 +607,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
       }
       return true;
     });
-  }, [allTeacherQuestions, customQuestionBatchMap, manageBatchId, manageSource, manageLesson, manageFormat, manageOnlySuspect, allSuspectQuestionIds, manageSearch]);
+  }, [allTeacherQuestions, customQuestionBatchMap, manageBatchId, manageSource, manageGrade, manageLesson, manageFormat, manageOnlySuspect, allSuspectQuestionIds, manageSearch]);
 
   const totalPages = Math.max(1, Math.ceil(managedQuestions.length / PAGE_SIZE));
   const pagedQuestions = managedQuestions.slice((managePage - 1) * PAGE_SIZE, managePage * PAGE_SIZE);
@@ -707,11 +711,35 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
       {subTab === 'upload' && (
         <div className="space-y-6">
           <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-5">
-            {/* Bước 1: Chọn bài học & dạng thức */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Bước 1: Chọn khối lớp, bài học & dạng thức */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-black text-slate-700 uppercase tracking-wider mb-2">
-                  1. Chọn Bài học (SGK Kết nối tri thức)
+                  1. Chọn Khối lớp (Ôn thi 2026)
+                </label>
+                <select
+                  value={selectedGrade === 'auto' ? 'auto' : String(selectedGrade)}
+                  onChange={e => {
+                    const raw = e.target.value;
+                    const nextGrade = raw === 'auto' ? 'auto' : (parseInt(raw, 10) as GradeLevel);
+                    setSelectedGrade(nextGrade);
+                    setSelectedLesson('auto');
+                  }}
+                  className="w-full p-3 rounded-xl border border-slate-200 bg-slate-50 text-sm font-semibold text-slate-800 focus:ring-2 focus:ring-emerald-500 outline-none"
+                >
+                  <option value="auto">✨ Tự nhận diện cả 3 khối (10 / 11 / 12)</option>
+                  <option value="12">Địa lí 12 (34 tỉnh/thành mới 2025)</option>
+                  <option value="11">Địa lí 11 (KT-XH Thế giới & Khu vực)</option>
+                  <option value="10">Địa lí 10 (Tự nhiên & KT-XH đại cương)</option>
+                </select>
+                <p className="text-[11px] text-slate-400 mt-1.5">
+                  Chọn đúng Khối 10 hoặc Khối 11 nếu file ghi tiêu đề "Bài 1, Bài 2..." của khối đó để không nhầm với Lớp 12.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-black text-slate-700 uppercase tracking-wider mb-2">
+                  2. Chọn Bài học (SGK Kết nối tri thức)
                 </label>
                 <select
                   value={selectedLesson}
@@ -726,7 +754,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                   className="w-full p-3 rounded-xl border border-slate-200 bg-slate-50 text-sm font-semibold text-slate-800 focus:ring-2 focus:ring-emerald-500 outline-none"
                 >
                   <option value="auto">✨ Tự nhận diện bài học trong file (file có tiêu đề Bài 1, Bài 2...)</option>
-                  {KNTT_PARTS.map(part => (
+                  {getPartsByGrade(selectedGrade === 'auto' ? 'all' : selectedGrade).map(part => (
                     <optgroup key={part.id} label={part.title}>
                       {part.lessons.map(lesson => (
                         <option key={lesson} value={lesson}>
@@ -737,13 +765,13 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                   ))}
                 </select>
                 <p className="text-[11px] text-slate-400 mt-1.5">
-                  Nếu file chỉ chứa câu hỏi của 1 bài (vd: Bài 7), hãy chọn đúng Bài 7 để gắn chuẩn 100%.
+                  Nếu file chỉ chứa câu hỏi của 1 bài cụ thể, chọn đúng bài đó để gắn chuẩn 100%.
                 </p>
               </div>
 
               <div>
                 <label className="block text-xs font-black text-slate-700 uppercase tracking-wider mb-2">
-                  2. Chọn Dạng thức câu hỏi
+                  3. Chọn Dạng thức câu hỏi
                 </label>
                 <select
                   value={selectedFormat}
@@ -1565,7 +1593,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
               </label>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
               <select
                 value={manageBatchId}
                 onChange={e => {
@@ -1586,12 +1614,28 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
               </select>
 
               <select
+                value={manageGrade === 'all' ? 'all' : String(manageGrade)}
+                onChange={e => {
+                  const raw = e.target.value;
+                  setManageGrade(raw === 'all' ? 'all' : (parseInt(raw, 10) as GradeLevel));
+                  setManageLesson('all');
+                  setManagePage(1);
+                }}
+                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 outline-none"
+              >
+                <option value="all">Tất cả 3 khối (10-11-12)</option>
+                <option value="12">Khối 12</option>
+                <option value="11">Khối 11</option>
+                <option value="10">Khối 10</option>
+              </select>
+
+              <select
                 value={manageLesson}
                 onChange={e => { setManageLesson(e.target.value); setManagePage(1); }}
                 className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 outline-none"
               >
                 <option value="all">Tất cả bài học ({allTeacherQuestions.length} câu)</option>
-                {KNTT_PARTS.map(part => (
+                {getPartsByGrade(manageGrade).map(part => (
                   <optgroup key={part.id} label={part.title}>
                     {part.lessons.map(l => (
                       <option key={l} value={l}>

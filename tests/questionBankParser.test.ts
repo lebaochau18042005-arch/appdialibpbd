@@ -166,9 +166,14 @@ D. Đáp án D.
   assert.equal(healthAfter.mcDefaultASuspect, false);
 });
 
-test('matchLessonHeading recognizes spaced PDF headings and standalone region titles', () => {
+test('matchLessonHeading recognizes spaced PDF headings, standalone titles, and Grade 10/11 headings', () => {
   assert.equal(matchLessonHeading('B À I 2 4. KHAI THÁC THẾ MẠNH Ở TRUNG DU VÀ MIỀN NÚI BẮC BỘ'), 'Bài 24: Khai thác thế mạnh ở Trung du và miền núi Bắc Bộ');
   assert.equal(matchLessonHeading('ĐÔ THỊ HÓA'), 'Bài 9: Đô thị hoá');
   assert.equal(matchLessonHeading('VÙNG ĐÔNG NAM BỘ'), 'Bài 30: Phát triển kinh tế - xã hội ở Đông Nam Bộ');
   assert.equal(matchLessonHeading('Câu 1. Vùng Đông Nam Bộ có thế mạnh nào?'), null);
+  assert.equal(matchLessonHeading('Địa 10 - Bài 9: Khí quyển, các yếu tố khí hậu'), 'Địa 10 - Bài 9: Khí quyển, các yếu tố khí hậu');
+  assert.equal(matchLessonHeading('Bài 9. Khí quyển, các yếu tố khí hậu'), 'Địa 10 - Bài 9: Khí quyển, các yếu tố khí hậu');
+  assert.equal(matchLessonHeading('Bài 19. Kinh tế Hoa Kỳ'), 'Địa 11 - Bài 19: Kinh tế Hoa Kỳ');
+  assert.equal(matchLessonHeading('Bài 5. Thực hành', 11), 'Địa 11 - Bài 5: Thực hành: Viết báo cáo về nền kinh tế tri thức');
+  assert.equal(matchLessonHeading('Bài 5. Chuyển động Trái Đất', 10), 'Địa 10 - Bài 5: Hệ quả địa lí các chuyển động của Trái Đất');
 });

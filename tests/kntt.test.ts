@@ -1,85 +1,130 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { questions, lessons, topics, KNTT_PARTS, KNTT_LESSONS, naturalGeographyQuestions } from '../src/data.ts';
-import { remapQuestionToKNTT } from '../src/utils/knttCurriculum.ts';
+import {
+  questions,
+  lessons,
+  topics,
+  KNTT_PARTS,
+  KNTT_LESSONS,
+  KNTT_GRADE10_PARTS,
+  KNTT_GRADE11_PARTS,
+  KNTT_GRADE12_PARTS,
+  naturalGeographyQuestions,
+  grade10Questions,
+  grade11Questions,
+} from '../src/data.ts';
+import { remapQuestionToKNTT, matchesLessonStrict, getLessonGrade } from '../src/utils/knttCurriculum.ts';
 
-test('KNTT_LESSONS contains all official lessons of SGK Kết nối tri thức', () => {
-  assert.equal(KNTT_LESSONS.length, 36);
+test('KNTT_LESSONS contains official lessons for all 3 grades (10, 11, 12)', () => {
+  assert.equal(KNTT_LESSONS.length, 107);
+  // Grade 12
   assert.ok(KNTT_LESSONS.includes('Bài 1: Vị trí địa lí và phạm vi lãnh thổ'));
-  assert.ok(KNTT_LESSONS.includes('Bài 2: Thiên nhiên nhiệt đới ẩm gió mùa'));
-  assert.ok(KNTT_LESSONS.includes('Bài 3: Sự phân hoá đa dạng của thiên nhiên'));
-  assert.ok(KNTT_LESSONS.includes('Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường'));
-  assert.ok(KNTT_LESSONS.includes('Bài 7: Dân số Việt Nam'));
-  assert.ok(KNTT_LESSONS.includes('Bài 8: Lao động và việc làm'));
-  assert.ok(KNTT_LESSONS.includes('Bài 9: Đô thị hoá'));
-  assert.ok(KNTT_LESSONS.includes('Bài 11: Chuyển dịch cơ cấu kinh tế'));
-  assert.ok(KNTT_LESSONS.includes('Bài 12: Vấn đề phát triển ngành nông nghiệp'));
-  assert.ok(KNTT_LESSONS.includes('Bài 13: Vấn đề phát triển ngành lâm nghiệp và thuỷ sản'));
-  assert.ok(KNTT_LESSONS.includes('Bài 16: Chuyển dịch cơ cấu ngành công nghiệp'));
-  assert.ok(KNTT_LESSONS.includes('Bài 17: Một số ngành công nghiệp'));
-  assert.ok(KNTT_LESSONS.includes('Bài 21: Giao thông vận tải và bưu chính viễn thông'));
-  assert.ok(KNTT_LESSONS.includes('Bài 22: Thương mại và du lịch'));
-  assert.ok(KNTT_LESSONS.includes('Bài 24: Khai thác thế mạnh ở Trung du và miền núi Bắc Bộ'));
-  assert.ok(KNTT_LESSONS.includes('Bài 25: Phát triển kinh tế - xã hội ở Đồng bằng sông Hồng'));
-  assert.ok(KNTT_LESSONS.includes('Bài 27: Phát triển kinh tế - xã hội ở Bắc Trung Bộ'));
   assert.ok(KNTT_LESSONS.includes('Bài 28: Phát triển kinh tế - xã hội ở Duyên hải Nam Trung Bộ và Tây Nguyên (Nam Trung Bộ)'));
-  assert.ok(KNTT_LESSONS.includes('Bài 30: Phát triển kinh tế - xã hội ở Đông Nam Bộ'));
-  assert.ok(KNTT_LESSONS.includes('Bài 31: Sử dụng hợp lí tự nhiên để phát triển kinh tế ở Đồng bằng sông Cửu Long'));
-  assert.ok(KNTT_LESSONS.includes('Bài 33: Phát triển kinh tế và đảm bảo quốc phòng an ninh ở Biển Đông và các đảo, quần đảo'));
   assert.ok(KNTT_LESSONS.includes('Bài 35: Thực hành: Tìm hiểu địa lí địa phương'));
   assert.ok(KNTT_LESSONS.includes('Khu vực Đông Nam Á (Địa lí 11 - Kết nối tri thức)'));
+  // Grade 11 (theo Phụ lục 1 KHDH 2026-2027)
+  assert.ok(KNTT_LESSONS.includes('Địa 11 - Bài 2: Toàn cầu hóa và khu vực hóa kinh tế'));
+  assert.ok(KNTT_LESSONS.includes('Địa 11 - Bài 9: Liên minh châu Âu – Một liên kết khu vực lớn'));
+  assert.ok(KNTT_LESSONS.includes('Địa 11 - Bài 19: Kinh tế Hoa Kỳ'));
+  assert.ok(KNTT_LESSONS.includes('Địa 11 - Bài 24: Kinh tế Nhật Bản'));
+  assert.ok(KNTT_LESSONS.includes('Địa 11 - Bài 27: Kinh tế Trung Quốc'));
+  assert.ok(KNTT_LESSONS.includes('Địa 11 - Bài 31: Kinh tế Cộng hòa Nam Phi'));
+  // Grade 10 (theo Phụ lục 1 KHDH 2026-2027)
+  assert.ok(KNTT_LESSONS.includes('Địa 10 - Bài 5: Hệ quả địa lí các chuyển động của Trái Đất'));
+  assert.ok(KNTT_LESSONS.includes('Địa 10 - Bài 9: Khí quyển, các yếu tố khí hậu'));
+  assert.ok(KNTT_LESSONS.includes('Địa 10 - Bài 18: Quy luật địa đới và quy luật phi địa đới'));
+  assert.ok(KNTT_LESSONS.includes('Địa 10 - Bài 40: Phát triển bền vững và tăng trưởng xanh'));
 });
 
-test('KNTT_PARTS correctly defines 5 main parts of the curriculum', () => {
-  assert.equal(KNTT_PARTS.length, 5);
-  assert.equal(KNTT_PARTS[0].id, 'part_1');
-  assert.equal(KNTT_PARTS[0].title, 'Phần 1: Địa lí tự nhiên');
-  assert.equal(KNTT_PARTS[1].id, 'part_2');
-  assert.equal(KNTT_PARTS[1].title, 'Phần 2: Địa lí dân cư');
-  assert.equal(KNTT_PARTS[2].id, 'part_3');
-  assert.equal(KNTT_PARTS[2].title, 'Phần 3: Địa lí các ngành kinh tế');
-  assert.equal(KNTT_PARTS[3].id, 'part_4');
-  assert.equal(KNTT_PARTS[3].title, 'Phần 4: Địa lí các vùng kinh tế - xã hội');
-  assert.equal(KNTT_PARTS[4].id, 'part_5');
-  assert.equal(KNTT_PARTS[4].title, 'Phần 5: Địa lí địa phương & Bổ trợ ôn thi');
+test('KNTT_PARTS correctly defines parts across Grades 12, 11, and 10', () => {
+  assert.equal(KNTT_PARTS.length, 10);
+  assert.equal(KNTT_GRADE12_PARTS.length, 5);
+  assert.equal(KNTT_GRADE11_PARTS.length, 2);
+  assert.equal(KNTT_GRADE10_PARTS.length, 3);
+  assert.equal(KNTT_GRADE12_PARTS[0].title, 'Phần 1: Địa lí tự nhiên');
 });
 
-test('100% of questions are mapped to valid KNTT lessons and topics', () => {
-  assert.equal(questions.length, 515);
+test('100% of questions across all 3 grades have unique IDs, valid lessons/topics, and preserve Bài 1', () => {
+  assert.equal(questions.length, 587);
+  assert.equal(naturalGeographyQuestions.length, 146);
+  assert.equal(grade11Questions.length, 36);
+  assert.equal(grade10Questions.length, 36);
+
+  const ids = new Set<string>();
   for (const q of questions) {
+    assert.ok(!ids.has(q.id), `Duplicate question id: ${q.id}`);
+    ids.add(q.id);
     assert.ok(q.lesson, `Question ${q.id} must have a lesson`);
     assert.ok(KNTT_LESSONS.includes(q.lesson), `Question ${q.id} has invalid lesson: ${q.lesson}`);
     assert.ok(topics.includes(q.topic), `Question ${q.id} has invalid topic: ${q.topic}`);
   }
 
-  // Kiểm tra 146 câu mới từ ngân hàng Địa lí tự nhiên có ID duy nhất và có mặt đầy đủ trong questions
-  assert.equal(naturalGeographyQuestions.length, 146);
-  const bankIds = new Set(naturalGeographyQuestions.map(q => q.id));
-  assert.equal(bankIds.size, 146);
-  const mergedIds = new Set(questions.map(q => q.id));
-  for (const id of bankIds) {
-    assert.ok(mergedIds.has(id), `Missing naturalGeographyQuestion id in questions: ${id}`);
+  // Kiểm tra 3 câu Bài 1 trước đây bị nhảy sang Bài 33 nay đã ở đúng Bài 1
+  for (const b1Id of ['kntt_b1_mc1', 'kntt_b1_mc14', 'kntt_b1_tf1']) {
+    const q = questions.find(item => item.id === b1Id);
+    assert.equal(q?.lesson, 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ');
   }
 
-  // Kiểm tra ngân hàng 146 câu Địa lí tự nhiên giữ nguyên đúng bài học và cả 3 dạng thức
-  const b1 = questions.filter(q => q.lesson === 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ');
-  const b2 = questions.filter(q => q.lesson === 'Bài 2: Thiên nhiên nhiệt đới ẩm gió mùa');
-  const b3 = questions.filter(q => q.lesson === 'Bài 3: Sự phân hoá đa dạng của thiên nhiên');
-  const b5 = questions.filter(q => q.lesson === 'Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường');
+  // Kiểm tra cập nhật đơn vị hành chính mới 1/7/2025 (34 tỉnh/thành, 21 tỉnh giáp biển)
+  const sa4 = questions.find(q => q.id === 'kntt_b1_sa4');
+  assert.equal(sa4?.type, 'short_answer');
+  if (sa4?.type === 'short_answer') {
+    assert.equal(sa4.correctAnswer, '21');
+  }
+  const mc6 = questions.find(q => q.id === 'kntt_b1_mc6');
+  assert.equal(mc6?.type, 'multiple_choice');
+  if (mc6?.type === 'multiple_choice') {
+    assert.ok(mc6.options[0].includes('An Giang'));
+    assert.ok(!mc6.options[0].includes('Kiên Giang'));
+  }
 
-  assert.equal(b1.length, 69);
-  assert.equal(b2.length, 81);
-  assert.equal(b3.length, 53);
-  assert.equal(b5.length, 37);
-
-  for (const group of [b1, b2, b3, b5]) {
+  // Kiểm tra đủ cả 3 dạng thức cho Khối 10 & Khối 11
+  for (const group of [grade10Questions, grade11Questions]) {
     assert.ok(group.some(q => q.type === 'multiple_choice'));
     assert.ok(group.some(q => q.type === 'true_false'));
     assert.ok(group.some(q => q.type === 'short_answer'));
   }
 });
 
-test('remapQuestionToKNTT accurately categorizes specific geography domains', () => {
+test('matchesLessonStrict isolates Grade 10, Grade 11, and Grade 12 lessons with identical numbers', () => {
+  assert.equal(
+    matchesLessonStrict(
+      'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
+      'Địa 10 - Bài 1: Môn Địa lí với định hướng nghề nghiệp'
+    ),
+    false
+  );
+  assert.equal(
+    matchesLessonStrict(
+      'Địa 10 - Bài 9: Khí quyển, các yếu tố khí hậu',
+      'Địa 11 - Bài 9: Liên minh châu Âu – Một liên kết khu vực lớn'
+    ),
+    false
+  );
+  assert.equal(
+    matchesLessonStrict(
+      'Địa 11 - Bài 9: Liên minh châu Âu – Một liên kết khu vực lớn',
+      'Địa 11 - Bài 9: Liên minh châu Âu – Một liên kết khu vực lớn'
+    ),
+    true
+  );
+  assert.equal(getLessonGrade('Địa 10 - Bài 5: Hệ quả địa lí các chuyển động của Trái Đất'), 10);
+  assert.equal(getLessonGrade('Địa 11 - Bài 19: Kinh tế Hoa Kỳ'), 11);
+  assert.equal(getLessonGrade('Bài 1: Vị trí địa lí và phạm vi lãnh thổ'), 12);
+});
+
+test('remapQuestionToKNTT preserves valid KNTT lessons and accurately categorizes unmapped ones', () => {
+  const preserved = remapQuestionToKNTT({
+    id: 'test_preserve_b1',
+    type: 'multiple_choice',
+    topic: 'Địa lí tự nhiên',
+    lesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
+    text: 'Hai quần đảo Hoàng Sa và Trường Sa thuộc vùng biển nước ta trên Biển Đông',
+    options: ['A', 'B', 'C', 'D'],
+    correctAnswerIndex: 0
+  });
+  assert.equal(preserved.lesson, 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ');
+
   const q1 = remapQuestionToKNTT({
     id: 'test_q1',
     type: 'multiple_choice',

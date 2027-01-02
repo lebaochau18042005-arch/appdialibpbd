@@ -8,6 +8,7 @@ import {
   Calculator, Map
 } from 'lucide-react';
 import { lessons, topics, KNTT_PARTS } from '../data';
+import { GradeLevel, GRADE_META, getLessonGrade, getPartsByGrade } from '../utils/knttCurriculum';
 import { useQuestionBank } from '../services/questionBankService';
 import { cn } from '../utils/cn';
 import AITutorChatbot from '../components/ai/AITutorChatbot';
@@ -41,6 +42,7 @@ export default function PracticeSetup() {
   const initialMode = searchParams.get('mode') as 'lesson' | 'topic' | 'format' || 'lesson';
 
   const [mode, setMode] = useState<'lesson' | 'topic' | 'format'>(initialMode);
+  const [selectedGrade, setSelectedGrade] = useState<GradeLevel | 'all'>(12);
   const [selection, setSelection] = useState<string>('');
   const [selectedFormat, setSelectedFormat] = useState<FormatFilter>('all');
   const [selectedLessonForFormat, setSelectedLessonForFormat] = useState<string>('');
@@ -63,11 +65,12 @@ export default function PracticeSetup() {
     return () => unsubFiles();
   }, [isTeacherMode, user, profile]);
 
-  // ── Precompute question bank breakdown by lesson, topic, and format ────────
+  // ── Precompute question bank breakdown by lesson, topic, format, and grade ──
   const bankStats = useMemo(() => {
     const empty = () => ({ total: 0, multiple_choice: 0, true_false: 0, short_answer: 0 });
     const byLesson: Record<string, { total: number; multiple_choice: number; true_false: number; short_answer: number }> = {};
     const byTopic: Record<string, { total: number; multiple_choice: number; true_false: number; short_answer: number }> = {};
+    const byGrade: Record<GradeLevel, number> = { 10: 0, 11: 0, 12: 0 };
     const byFormat: Record<string, { total: number; byLesson: Record<string, number> }> = {
       multiple_choice: { total: 0, byLesson: {} },
       true_false: { total: 0, byLesson: {} },
@@ -75,6 +78,9 @@ export default function PracticeSetup() {
     };
 
     for (const q of allQuestions) {
+      const g = getLessonGrade(q.lesson, q.topic);
+      byGrade[g] = (byGrade[g] || 0) + 1;
+
       if (q.lesson) {
         if (!byLesson[q.lesson]) byLesson[q.lesson] = empty();
         byLesson[q.lesson].total++;
@@ -92,8 +98,14 @@ export default function PracticeSetup() {
         }
       }
     }
-    return { byLesson, byTopic, byFormat };
+    return { byLesson, byTopic, byFormat, byGrade };
   }, [allQuestions]);
+
+  const visibleParts = useMemo(() => getPartsByGrade(selectedGrade), [selectedGrade]);
+  const visibleTopics = useMemo(() => {
+    if (selectedGrade === 'all') return topics;
+    return topics.filter(t => getLessonGrade(undefined, t) === selectedGrade);
+  }, [selectedGrade]);
 
   const activeScopeStats = useMemo(() => {
     const zero = { total: 0, multiple_choice: 0, true_false: 0, short_answer: 0 };
@@ -322,28 +334,61 @@ export default function PracticeSetup() {
             )}
           </div>
 
-          {mode === 'lesson' && (
-            <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-950/70 via-slate-900 to-slate-900 border border-emerald-500/30 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2.5">
-                <span className="text-lg">📚</span>
-                <div>
-                  <span className="text-emerald-300 font-bold block leading-tight">
-                    SGK Kết nối tri thức với cuộc sống (NXB Giáo Dục Việt Nam)
-                  </span>
-                  <span className="text-[10px] text-slate-400">
-                    Chương trình GDPT 2018 môn Địa lí 12 chuẩn Bộ GD&ĐT
-                  </span>
+          {mode !== 'format' && (
+            <div className="mb-3 space-y-2.5">
+              <div className="px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-950/70 via-slate-900 to-slate-900 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-lg">📚</span>
+                  <div>
+                    <span className="text-emerald-300 font-bold block leading-tight">
+                      SGK Kết nối tri thức – Đủ 3 Khối (Lớp 10, 11, 12)
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {selectedGrade === 'all'
+                        ? 'Ôn thi TN THPT 2026: 34 tỉnh/thành mới + Trọng tâm Lớp 10 & Lớp 11'
+                        : GRADE_META[selectedGrade].description}
+                    </span>
+                  </div>
                 </div>
+                <span className="text-[10px] text-emerald-300 font-black px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 shrink-0">
+                  {selectedGrade === 'all' ? `${allQuestions.length} CÂU` : `${bankStats.byGrade[selectedGrade]} CÂU`}
+                </span>
               </div>
-              <span className="text-[10px] text-emerald-300 font-black px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 shrink-0">
-                35 BÀI CHUẨN
-              </span>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {([12, 11, 10, 'all'] as Array<GradeLevel | 'all'>).map((g) => {
+                  const active = selectedGrade === g;
+                  const count = g === 'all' ? allQuestions.length : bankStats.byGrade[g];
+                  const label = g === 'all' ? 'Tất cả 3 khối' : GRADE_META[g].shortLabel;
+                  return (
+                    <button
+                      key={String(g)}
+                      type="button"
+                      onClick={() => {
+                        setSelectedGrade(g);
+                        setSearchTerm('');
+                      }}
+                      className="px-2.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-between gap-1.5"
+                      style={{
+                        border: `1.5px solid ${active ? 'rgba(16,185,129,0.75)' : 'rgba(148,163,184,0.2)'}`,
+                        background: active ? 'rgba(16,185,129,0.16)' : 'rgba(15,23,42,0.55)',
+                        color: active ? '#6ee7b7' : '#cbd5e1',
+                      }}
+                    >
+                      <span>{label}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-slate-900/70 text-cyan-300">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
           {mode === 'lesson' ? (
             <div className="space-y-4 max-h-[400px] overflow-y-auto pr-1 custom-scrollbar">
-              {KNTT_PARTS.map(part => {
+              {visibleParts.map(part => {
                 const matchedLessons = part.lessons.filter(item =>
                   item.toLowerCase().includes(searchTerm.toLowerCase())
                 );
@@ -425,7 +470,7 @@ export default function PracticeSetup() {
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[380px] overflow-y-auto pr-1 custom-scrollbar">
-              {(mode === 'topic' ? topics : formats)
+              {(mode === 'topic' ? visibleTopics : formats)
                 .filter(item => mode === 'format' || item.toLowerCase().includes(searchTerm.toLowerCase()))
                 .map(item => {
                   const isSelected = selection === item;

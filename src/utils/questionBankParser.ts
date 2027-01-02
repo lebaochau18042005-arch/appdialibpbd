@@ -12,13 +12,15 @@
  */
 
 import { Question, QuestionType, MultipleChoiceQuestion, TrueFalseQuestion, ShortAnswerQuestion } from '../types';
-import { KNTT_PARTS, KNTT_LESSONS, remapQuestionToKNTT } from './knttCurriculum';
+import { KNTT_PARTS, KNTT_LESSONS, GradeLevel, getTopicForKnttLesson, remapQuestionToKNTT } from './knttCurriculum';
 
 export interface ParseBankOptions {
   /** 'auto' để tự nhận diện theo tiêu đề trong file, hoặc tên bài học chuẩn trong KNTT_LESSONS */
   defaultLesson: string;
   /** 'auto' để tự nhận diện cả 3 dạng thức, hoặc ép toàn bộ file về 1 dạng thức cụ thể */
   defaultFormat: 'auto' | QuestionType;
+  /** Khối lớp ưu tiên khi nhận diện tiêu đề "Bài N." (10 | 11 | 12 | 'auto') */
+  preferredGrade?: GradeLevel | 'auto';
   /** File đáp án riêng (HTML từ mammoth hoặc text thuần) - tùy chọn */
   answerHtml?: string;
   answerText?: string;
@@ -44,17 +46,7 @@ export interface ParsedBankResult {
 
 export function getTopicForLesson(lesson: string): string {
   if (!lesson) return 'Địa lí tự nhiên';
-  if (lesson.includes('Đông Nam Á')) return 'Khu vực Đông Nam Á (Lớp 11)';
-  for (const part of KNTT_PARTS) {
-    if (part.lessons.includes(lesson)) {
-      if (part.id === 'part_1') return 'Địa lí tự nhiên';
-      if (part.id === 'part_2') return 'Địa lí dân cư';
-      if (part.id === 'part_3') return 'Địa lí các ngành kinh tế';
-      if (part.id === 'part_4') return 'Địa lí các vùng kinh tế - xã hội';
-      if (part.id === 'part_5') return 'Địa lí các vùng kinh tế - xã hội';
-    }
-  }
-  return 'Địa lí tự nhiên';
+  return getTopicForKnttLesson(lesson);
 }
 
 function normalizeVietnamese(str: string): string {
@@ -85,10 +77,20 @@ export function normalizeBrokenPdfText(raw: string): string {
     .replace(/[ \t]{2,}/g, ' ');
 }
 
+function findLessonByGradeAndNumber(grade: GradeLevel, num: number): string | null {
+  if (grade === 10) {
+    return KNTT_LESSONS.find(l => l.startsWith(`Địa 10 - Bài ${num}:`)) || null;
+  }
+  if (grade === 11) {
+    return KNTT_LESSONS.find(l => l.startsWith(`Địa 11 - Bài ${num}:`)) || null;
+  }
+  return KNTT_LESSONS.find(l => l.startsWith(`Bài ${num}:`)) || null;
+}
+
 /**
- * Nhận diện tiêu đề bài học từ 1 dòng văn bản (vd: "BÀI 1. VỊ TRÍ ĐỊA LÍ...", "Bài 7: Dân số", "THIÊN TAI VÀ CÁC BIỆN PHÁP PHÒNG TRÁNH")
+ * Nhận diện tiêu đề bài học từ 1 dòng văn bản (hỗ trợ cả 3 khối 10, 11, 12)
  */
-export function matchLessonHeading(line: string): string | null {
+export function matchLessonHeading(line: string, preferredGrade: GradeLevel | 'auto' = 'auto'): string | null {
   const trimmed = normalizeBrokenPdfText(line).trim();
   if (!trimmed || trimmed.length > 160) return null;
 
@@ -99,16 +101,41 @@ export function matchLessonHeading(line: string): string | null {
   // Bỏ qua dòng liệt kê nhiều bài cùng lúc (vd: "BÀI 1, BÀI 2, BÀI 3, BÀI 5 VÀ THIÊN TAI")
   if (/bài\s+\d+\s*,\s*bài\s+\d+/i.test(trimmed)) return null;
 
-  // Khớp theo số bài: "BÀI 12. ..." hoặc "Bài 12: ..." hoặc "Bài 12 - ..." (kể cả số bị tách khoảng trắng "Bài 2 4")
-  const numMatch = trimmed.match(/^(?:(?:chương|chủ\s*đề|chuyên\s*đề)\s+\d*\s*[-:.]?\s*)?bài\s+(\d)\s*(\d)?\s*(?:[.:–—-]|$)/i);
-  if (numMatch) {
-    const num = parseInt(`${numMatch[1]}${numMatch[2] || ''}`, 10);
-    const exact = KNTT_LESSONS.find(l => l.startsWith(`Bài ${num}:`));
+  const norm = normalizeVietnamese(trimmed);
+
+  // 1. Tiêu đề có ghi rõ Khối lớp: "Địa 10 - Bài 9...", "Lớp 11 - Bài 19..."
+  const explicitGradeMatch = trimmed.match(/^(?:địa\s*(?:lí\s*)?|lớp\s*)(10|11|12)\s*[-–—:.]?\s*bài\s+(\d)\s*(\d)?\s*(?:[.:–—-]|$)/i);
+  if (explicitGradeMatch) {
+    const grade = parseInt(explicitGradeMatch[1], 10) as GradeLevel;
+    const num = parseInt(`${explicitGradeMatch[2]}${explicitGradeMatch[3] || ''}`, 10);
+    const exact = findLessonByGradeAndNumber(grade, num);
     if (exact) return exact;
   }
 
-  // Khớp chuyên đề Thiên tai -> Bài 5
-  const norm = normalizeVietnamese(trimmed);
+  // 2. Nếu có chữ "Bài N", ưu tiên đoán khối theo từ khóa đặc trưng của lớp 10 / 11 trước khi dùng preferredGrade
+  const numMatch = trimmed.match(/^(?:(?:chương|chủ\s*đề|chuyên\s*đề)\s+\d*\s*[-:.]?\s*)?bài\s+(\d)\s*(\d)?\s*(?:[.:–—-]|$)/i);
+  if (numMatch) {
+    const num = parseInt(`${numMatch[1]}${numMatch[2] || ''}`, 10);
+    const isLikelyG11 = /(toan cau hoa|khu vuc hoa|my la tinh|lien minh chau au|tay nam a|hoa ky|hoa ki|lien bang nga|nhat ban|trung quoc|o xtray li a|nam phi|asean|nhom nuoc|kinh te tri thuc|bra xin|duc)/.test(norm);
+    const isLikelyG10 = /(ban do|gps|trai dat|thach quyen|kien tao mang|noi luc|ngoai luc|dong dat|nui lua|khi quyen|thuy quyen|nuoc bien va dai duong|sinh quyen|vo dia li|dia doi|phi dia doi|nguon luc phat trien|tong thu nhap quoc gia|tang truong xanh|phat trien ben vung)/.test(norm);
+
+    const targetGrade: GradeLevel = isLikelyG11
+      ? 11
+      : isLikelyG10
+        ? 10
+        : preferredGrade === 'auto'
+          ? 12
+          : preferredGrade;
+
+    const exact = findLessonByGradeAndNumber(targetGrade, num);
+    if (exact) return exact;
+    if (targetGrade !== 12) {
+      const fallback = findLessonByGradeAndNumber(12, num);
+      if (fallback) return fallback;
+    }
+  }
+
+  // 3. Khớp chuyên đề Thiên tai -> Bài 5 (Lớp 12)
   if (
     /^thien tai\b/.test(norm) ||
     /^(?:chuyen de\s*)?thien tai va (?:cac )?bien phap phong tranh/.test(norm)
@@ -116,10 +143,11 @@ export function matchLessonHeading(line: string): string | null {
     return 'Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường';
   }
 
-  // Khớp tiêu đề chuyên đề / vùng kinh tế đứng độc lập (không có chữ "Bài N", hay gặp ở tài liệu ôn tập PDF)
-  const isShortHeading = trimmed.length <= 115 && !trimmed.endsWith('.');
+  // 4. Khớp tiêu đề chuyên đề / vùng kinh tế / quốc gia đứng độc lập (cả 3 khối)
+  const isShortHeading = trimmed.length <= 120 && !trimmed.endsWith('.');
   if (isShortHeading) {
     const headingPatterns: Array<[RegExp, string]> = [
+      // Lớp 12
       [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?vi tri dia li va pham vi lanh tho\b/, 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ'],
       [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?thien nhien nhiet doi am gio mua\b/, 'Bài 2: Thiên nhiên nhiệt đới ẩm gió mùa'],
       [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?su phan hoa da dang cua thien nhien\b/, 'Bài 3: Sự phân hoá đa dạng của thiên nhiên'],
@@ -143,19 +171,43 @@ export function matchLessonHeading(line: string): string | null {
       [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:phat trien kinh te xa hoi o )?dong nam bo\b/, 'Bài 30: Phát triển kinh tế - xã hội ở Đông Nam Bộ'],
       [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:su dung hop li tu nhien.*)?dong bang song cuu long\b/, 'Bài 31: Sử dụng hợp lí tự nhiên để phát triển kinh tế ở Đồng bằng sông Cửu Long'],
       [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:phat trien kinh te.*)?bien dong va cac dao\b/, 'Bài 33: Phát triển kinh tế và đảm bảo quốc phòng an ninh ở Biển Đông và các đảo, quần đảo'],
+
+      // Lớp 11
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?toan cau hoa va khu vuc hoa\b/, 'Địa 11 - Bài 2: Toàn cầu hóa và khu vực hóa kinh tế'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:khu vuc )?my la tinh\b/, 'Địa 11 - Bài 6: Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội khu vực Mỹ La tinh'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?lien minh chau au\b/, 'Địa 11 - Bài 9: Liên minh châu Âu – Một liên kết khu vực lớn'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:khu vuc )?tay nam a\b/, 'Địa 11 - Bài 15: Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội khu vực Tây Nam Á'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:kinh te )?hoa k[yi]\b/, 'Địa 11 - Bài 19: Kinh tế Hoa Kỳ'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:kinh te )?lien bang nga\b/, 'Địa 11 - Bài 21: Kinh tế Liên bang Nga'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:kinh te )?nhat ban\b/, 'Địa 11 - Bài 24: Kinh tế Nhật Bản'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:kinh te )?trung quoc\b/, 'Địa 11 - Bài 27: Kinh tế Trung Quốc'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:kinh te )?o xtray li a\b/, 'Địa 11 - Bài 29: Thực hành: Tìm hiểu về kinh tế của Ô-xtrây-li-a'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:kinh te )?cong hoa nam phi\b/, 'Địa 11 - Bài 31: Kinh tế Cộng hòa Nam Phi'],
+
+      // Lớp 10
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?he qua dia li cac chuyen dong cua trai dat\b/, 'Địa 10 - Bài 5: Hệ quả địa lí các chuyển động của Trái Đất'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?thach quyen\b/, 'Địa 10 - Bài 6: Thạch quyển, thuyết kiến tạo mảng'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?noi luc va ngoai luc\b/, 'Địa 10 - Bài 7: Nội lực và ngoại lực'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?khi quyen\b/, 'Địa 10 - Bài 9: Khí quyển, các yếu tố khí hậu'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?thuy quyen\b/, 'Địa 10 - Bài 11: Thủy quyển, nước trên lục địa'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?nuoc bien va dai duong\b/, 'Địa 10 - Bài 12: Nước biển và đại dương'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?quy luat dia doi\b/, 'Địa 10 - Bài 18: Quy luật địa đới và quy luật phi địa đới'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?phat trien ben vung va tang truong xanh\b/, 'Địa 10 - Bài 40: Phát triển bền vững và tăng trưởng xanh'],
     ];
     for (const [re, targetLesson] of headingPatterns) {
       if (re.test(norm)) return targetLesson;
     }
   }
 
-  // Khớp Đông Nam Á (Địa lí 11) — chỉ khớp khi dòng ngắn, không phải câu hỏi vùng Đông Nam Bộ
+  // 5. Khớp Đông Nam Á (Địa lí 11) — chỉ khớp khi dòng ngắn, không phải câu hỏi vùng Đông Nam Bộ
   if (
     trimmed.length <= 100 &&
     !norm.includes('dong nam bo') &&
     /^(?:chuyen de\s*|chu de\s*|khu vuc\s*)?dong nam a\b/.test(norm)
   ) {
-    return 'Khu vực Đông Nam Á (Địa lí 11 - Kết nối tri thức)';
+    return preferredGrade === 11
+      ? 'Địa 11 - Bài 11: Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội khu vực Đông Nam Á'
+      : 'Khu vực Đông Nam Á (Địa lí 11 - Kết nối tri thức)';
   }
 
   return null;
@@ -362,13 +414,17 @@ interface ParsedAnswerBank {
 
 function getLessonKey(lesson: string | null): string {
   if (!lesson) return 'global';
+  const g10 = lesson.match(/^Địa\s*10\s*-\s*Bài\s*(\d+):/i);
+  if (g10) return `g10_b${g10[1]}`;
+  const g11 = lesson.match(/^Địa\s*11\s*-\s*Bài\s*(\d+):/i);
+  if (g11) return `g11_b${g11[1]}`;
   const m = lesson.match(/^Bài\s+(\d+):/i);
   if (m) return `b${m[1]}`;
   if (lesson.includes('Đông Nam Á')) return 'dna';
   return normalizeVietnamese(lesson).slice(0, 24);
 }
 
-function parseAnswerKeyFromHtmlOrText(html?: string, plainText?: string): ParsedAnswerBank {
+function parseAnswerKeyFromHtmlOrText(html?: string, plainText?: string, preferredGrade: GradeLevel | 'auto' = 'auto'): ParsedAnswerBank {
   const bank: ParsedAnswerBank = { mc: {}, tf: {}, sa: {}, explanations: {} };
   if (!html && !plainText) return bank;
 
@@ -442,7 +498,7 @@ function parseAnswerKeyFromHtmlOrText(html?: string, plainText?: string): Parsed
       }
 
       // Kiểm tra dòng tiêu đề dạng "Bài 1 - Trắc nghiệm nhiều lựa chọn" / "Bài 2 - Đúng/Sai" / "Thiên tai - Trắc nghiệm..."
-      const matchedLesson = matchLessonHeading(line);
+      const matchedLesson = matchLessonHeading(line, preferredGrade);
       if (matchedLesson) {
         currentLessonKey = getLessonKey(matchedLesson);
         activeDetailKey = null;
@@ -760,7 +816,8 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
 
   const answerBank = parseAnswerKeyFromHtmlOrText(
     options.answerHtml || embeddedAnswerHtml || undefined,
-    options.answerText
+    options.answerText,
+    options.preferredGrade
   );
 
   // Duyệt từng block phần tử trong questionHtml: table, p, h1-h6, li
@@ -810,7 +867,7 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
     if (!text) continue;
 
     // Kiểm tra tiêu đề Bài học (chỉ đổi khi chế độ defaultLesson === 'auto')
-    const detectedLesson = matchLessonHeading(text);
+    const detectedLesson = matchLessonHeading(text, options.preferredGrade);
     if (detectedLesson) {
       pushChunk();
       if (options.defaultLesson === 'auto') {
@@ -883,7 +940,8 @@ export function parseQuestionBankFromText(text: string, options: ParseBankOption
 
   const answerBank = parseAnswerKeyFromHtmlOrText(
     options.answerHtml,
-    options.answerText || embeddedAnswerText || undefined
+    options.answerText || embeddedAnswerText || undefined,
+    options.preferredGrade
   );
 
   const lines = questionText.split('\n').map(l => l.trim()).filter(Boolean);
@@ -901,7 +959,7 @@ export function parseQuestionBankFromText(text: string, options: ParseBankOption
   };
 
   for (const line of lines) {
-    const detectedLesson = matchLessonHeading(line);
+    const detectedLesson = matchLessonHeading(line, options.preferredGrade);
     if (detectedLesson) {
       pushChunk();
       if (options.defaultLesson === 'auto') currentLesson = detectedLesson;

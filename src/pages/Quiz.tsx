@@ -15,6 +15,7 @@ import { Question, QuestionType, QuizAttempt, UserProfile } from '../types';
 import { getExplanation } from '../services/ai';
 import { cn } from '../utils/cn';
 import { isShortAnswerCorrect, getPoints, calcMaxScore, DEFAULT_BGD_SCORING, ScoringConfig } from '../utils/scoreUtils';
+import { matchesLessonStrict } from '../utils/knttCurriculum';
 import QuizActiveCard from '../components/exam/QuizActiveCard';
 import QuizResultCard from '../components/exam/QuizResultCard';
 import ExamReviewCard from '../components/exam/ExamReviewCard';
@@ -171,17 +172,6 @@ export default function Quiz() {
         setIsGenerating(true);
         try {
           // Khi 'all': AI tạo theo số câu thực trong ngân hàng (tối đa 40 câu để tránh AI timeout)
-          const matchesLessonStrict = (qLesson: string | undefined, target: string | null) => {
-            if (!qLesson || !target) return false;
-            const a = qLesson.trim().toLowerCase();
-            const b = target.trim().toLowerCase();
-            if (!a || !b) return false;
-            if (a === b) return true;
-            const numA = a.match(/^bài\s+(\d+)\s*[:.-]/);
-            const numB = b.match(/^bài\s+(\d+)\s*[:.-]/);
-            if (numA && numB) return numA[1] === numB[1];
-            return false;
-          };
           const count = countParam === 'all'
             ? Math.min(40, bankQuestions.filter(q => {
                 if (mode === 'lesson') {
@@ -254,18 +244,6 @@ export default function Quiz() {
     };
 
     const loadStaticQuestions = (allBankQuestions: Question[] = questionBankService.getAllQuestionsSync()) => {
-      const matchesLessonStrict = (qLesson: string | undefined, target: string) => {
-        if (!qLesson || !target) return false;
-        const a = qLesson.trim().toLowerCase();
-        const b = target.trim().toLowerCase();
-        if (!a || !b) return false;
-        if (a === b) return true;
-        const numA = a.match(/^bài\s+(\d+)\s*[:.-]/);
-        const numB = b.match(/^bài\s+(\d+)\s*[:.-]/);
-        if (numA && numB) return numA[1] === numB[1];
-        return false;
-      };
-
       let preferredPool = allBankQuestions;
       if (mode === 'lesson' && filter) {
         preferredPool = allBankQuestions.filter(q => matchesLessonStrict(q.lesson, filter));
