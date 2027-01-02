@@ -12,6 +12,9 @@ import { ref as rtdbRef, set as rtdbSet, get as rtdbGet, remove as rtdbRemove, o
 import { rtdb } from '../firebase';
 import { questions as defaultQuestions } from '../data';
 import { Question } from '../types';
+import { analyzeBankAnswerHealth } from '../utils/questionBankParser';
+
+export type QuestionBankBatchStatus = 'draft' | 'published';
 
 export interface QuestionBankBatch {
   id: string;
@@ -21,6 +24,8 @@ export interface QuestionBankBatch {
   uploadedBy?: string;
   teacherEmail?: string;
   createdAt: string;
+  /** 'draft' = Bản nháp (ẩn với học sinh để giáo viên duyệt đáp án); 'published' = Đã phát hành */
+  status?: QuestionBankBatchStatus;
   questions: Question[];
 }
 
@@ -29,6 +34,19 @@ const UPDATE_EVENT = 'geo_question_bank_updated';
 
 // In-memory cache để dùng ngay khi localStorage vượt dung lượng (vd: nhiều ảnh base64)
 let memoryBatches: QuestionBankBatch[] | null = null;
+
+/**
+ * Xác định trạng thái hiệu lực của 1 batch:
+ * - Nếu đã có status ('draft' | 'published') thì giữ nguyên.
+ * - Với các batch cũ chưa có trường status: tự động kiểm tra chất lượng đáp án;
+ *   nếu phát hiện thiếu đáp án / mặc định toàn A / TLN trống -> tự chuyển về 'draft' để ẩn khỏi học sinh!
+ */
+export function resolveBatchStatus(batch: Pick<QuestionBankBatch, 'status' | 'questions'>): QuestionBankBatchStatus {
+  if (batch.status === 'draft') return 'draft';
+  if (batch.status === 'published') return 'published';
+  const health = analyzeBankAnswerHealth(batch.questions || []);
+  return health.hasCriticalIssues ? 'draft' : 'published';
+}
 
 function stripUndefined<T>(obj: T): T {
   if (Array.isArray(obj)) {
@@ -46,6 +64,11 @@ function stripUndefined<T>(obj: T): T {
   return obj;
 }
 
+function normalizeBatchStatus(batch: QuestionBankBatch): QuestionBankBatch {
+  const status = resolveBatchStatus(batch);
+  return batch.status === status ? batch : { ...batch, status };
+}
+
 function readLocalBatches(): QuestionBankBatch[] {
   if (memoryBatches) return memoryBatches;
   if (typeof window === 'undefined' || !window.localStorage) return [];
@@ -54,8 +77,9 @@ function readLocalBatches(): QuestionBankBatch[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      memoryBatches = parsed;
-      return parsed;
+      const normalized = parsed.map(normalizeBatchStatus);
+      memoryBatches = normalized;
+      return normalized;
     }
   } catch {
     // ignore storage errors
@@ -64,10 +88,11 @@ function readLocalBatches(): QuestionBankBatch[] {
 }
 
 function writeLocalBatches(batches: QuestionBankBatch[]): void {
-  memoryBatches = batches;
+  const normalized = batches.map(normalizeBatchStatus);
+  memoryBatches = normalized;
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(batches));
+      window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(normalized));
     } catch {
       // Nếu vượt quota localStorage (nhiều ảnh base64), vẫn giữ trong memoryBatches + RTDB
     }
@@ -87,6 +112,7 @@ function normalizeBatchFromRTDB(key: string, val: any): QuestionBankBatch | null
     : rawQs && typeof rawQs === 'object'
       ? (Object.values(rawQs) as Question[]).filter(Boolean)
       : [];
+  const status = resolveBatchStatus({ status: val.status, questions: qList });
   return {
     id: val.id || key,
     title: val.title || 'Bộ câu hỏi tải lên',
@@ -95,14 +121,16 @@ function normalizeBatchFromRTDB(key: string, val: any): QuestionBankBatch | null
     uploadedBy: val.uploadedBy,
     teacherEmail: val.teacherEmail,
     createdAt: val.createdAt || new Date().toISOString(),
+    status,
     questions: qList,
   };
 }
 
-function flattenCustomQuestions(batches: QuestionBankBatch[]): Question[] {
+function flattenCustomQuestions(batches: QuestionBankBatch[], onlyPublished = false): Question[] {
   const seen = new Set<string>();
   const out: Question[] = [];
   for (const b of batches) {
+    if (onlyPublished && resolveBatchStatus(b) !== 'published') continue;
     for (const q of b.questions || []) {
       if (!q || !q.id || seen.has(q.id)) continue;
       seen.add(q.id);
@@ -127,11 +155,16 @@ export const questionBankService = {
   },
 
   getCachedCustomQuestions(): Question[] {
-    return flattenCustomQuestions(readLocalBatches());
+    return flattenCustomQuestions(readLocalBatches(), false);
   },
 
+  getCachedPublishedCustomQuestions(): Question[] {
+    return flattenCustomQuestions(readLocalBatches(), true);
+  },
+
+  /** Dành cho Học sinh (PracticeSetup, Quiz, ExamRoom): CHỈ gồm mặc định + các đợt đã phát hành */
   getAllQuestionsSync(): Question[] {
-    return mergeWithDefaultQuestions(this.getCachedCustomQuestions());
+    return mergeWithDefaultQuestions(this.getCachedPublishedCustomQuestions());
   },
 
   async getBatches(): Promise<QuestionBankBatch[]> {
@@ -160,24 +193,31 @@ export const questionBankService = {
     return readLocalBatches();
   },
 
+  /** Dành cho Học sinh: CHỈ trả về câu hỏi mặc định + câu hỏi thuộc các đợt ĐÃ PHÁT HÀNH */
   async getAllQuestions(): Promise<Question[]> {
     const batches = await this.getBatches();
-    return mergeWithDefaultQuestions(flattenCustomQuestions(batches));
+    return mergeWithDefaultQuestions(flattenCustomQuestions(batches, true));
   },
 
   subscribe(
     callback: (state: {
       batches: QuestionBankBatch[];
       customQuestions: Question[];
+      publishedCustomQuestions: Question[];
       allQuestions: Question[];
+      allTeacherQuestions: Question[];
     }) => void
   ): () => void {
     const emit = (batches: QuestionBankBatch[]) => {
-      const customQuestions = flattenCustomQuestions(batches);
+      const normalized = batches.map(normalizeBatchStatus);
+      const customQuestions = flattenCustomQuestions(normalized, false);
+      const publishedCustomQuestions = flattenCustomQuestions(normalized, true);
       callback({
-        batches,
+        batches: normalized,
         customQuestions,
-        allQuestions: mergeWithDefaultQuestions(customQuestions),
+        publishedCustomQuestions,
+        allQuestions: mergeWithDefaultQuestions(publishedCustomQuestions),
+        allTeacherQuestions: mergeWithDefaultQuestions(customQuestions),
       });
     };
 
@@ -229,8 +269,10 @@ export const questionBankService = {
     payload: Omit<QuestionBankBatch, 'id' | 'createdAt'>
   ): Promise<{ batch: QuestionBankBatch; syncedToCloud: boolean }> {
     const id = `qbank_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const status: QuestionBankBatchStatus = payload.status || 'draft';
     const batch: QuestionBankBatch = stripUndefined({
       ...payload,
+      status,
       id,
       createdAt: new Date().toISOString(),
     });
@@ -271,6 +313,58 @@ export const questionBankService = {
     }
   },
 
+  async setBatchStatus(batchId: string, status: QuestionBankBatchStatus): Promise<{ syncedToCloud: boolean }> {
+    const current = readLocalBatches();
+    let updatedBatch: QuestionBankBatch | null = null;
+    const next = current.map(b => {
+      if (b.id !== batchId) return b;
+      updatedBatch = stripUndefined({ ...b, status });
+      return updatedBatch;
+    });
+    writeLocalBatches(next);
+
+    let syncedToCloud = false;
+    if (updatedBatch) {
+      try {
+        await rtdbSet(rtdbRef(rtdb, `custom_question_bank/batches/${batchId}`), updatedBatch);
+        syncedToCloud = true;
+      } catch (err) {
+        console.warn('[questionBankService] Không thể cập nhật trạng thái batch trên RTDB:', err);
+      }
+    }
+    return { syncedToCloud };
+  },
+
+  async updateBatchQuestions(
+    batchId: string,
+    questions: Question[],
+    extra?: Partial<Pick<QuestionBankBatch, 'title' | 'lessonScope' | 'status'>>
+  ): Promise<{ syncedToCloud: boolean }> {
+    const current = readLocalBatches();
+    let updatedBatch: QuestionBankBatch | null = null;
+    const next = current.map(b => {
+      if (b.id !== batchId) return b;
+      updatedBatch = stripUndefined({
+        ...b,
+        ...extra,
+        questions,
+      });
+      return updatedBatch;
+    });
+    writeLocalBatches(next);
+
+    let syncedToCloud = false;
+    if (updatedBatch) {
+      try {
+        await rtdbSet(rtdbRef(rtdb, `custom_question_bank/batches/${batchId}`), updatedBatch);
+        syncedToCloud = true;
+      } catch (err) {
+        console.warn('[questionBankService] Không thể cập nhật danh sách câu hỏi batch trên RTDB:', err);
+      }
+    }
+    return { syncedToCloud };
+  },
+
   async deleteQuestion(batchId: string, questionId: string): Promise<void> {
     const current = readLocalBatches();
     const target = current.find(b => b.id === batchId);
@@ -307,22 +401,27 @@ export function useQuestionBank() {
   const [state, setState] = useState<{
     batches: QuestionBankBatch[];
     customQuestions: Question[];
+    publishedCustomQuestions: Question[];
     allQuestions: Question[];
+    allTeacherQuestions: Question[];
     loading: boolean;
   }>(() => {
     const batches = questionBankService.getCachedBatches();
-    const customQuestions = flattenCustomQuestions(batches);
+    const customQuestions = flattenCustomQuestions(batches, false);
+    const publishedCustomQuestions = flattenCustomQuestions(batches, true);
     return {
       batches,
       customQuestions,
-      allQuestions: mergeWithDefaultQuestions(customQuestions),
+      publishedCustomQuestions,
+      allQuestions: mergeWithDefaultQuestions(publishedCustomQuestions),
+      allTeacherQuestions: mergeWithDefaultQuestions(customQuestions),
       loading: true,
     };
   });
 
   useEffect(() => {
-    const unsub = questionBankService.subscribe(({ batches, customQuestions, allQuestions }) => {
-      setState({ batches, customQuestions, allQuestions, loading: false });
+    const unsub = questionBankService.subscribe(({ batches, customQuestions, publishedCustomQuestions, allQuestions, allTeacherQuestions }) => {
+      setState({ batches, customQuestions, publishedCustomQuestions, allQuestions, allTeacherQuestions, loading: false });
     });
     return () => unsub();
   }, []);

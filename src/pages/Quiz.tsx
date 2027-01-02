@@ -171,10 +171,21 @@ export default function Quiz() {
         setIsGenerating(true);
         try {
           // Khi 'all': AI tạo theo số câu thực trong ngân hàng (tối đa 40 câu để tránh AI timeout)
+          const matchesLessonStrict = (qLesson: string | undefined, target: string | null) => {
+            if (!qLesson || !target) return false;
+            const a = qLesson.trim().toLowerCase();
+            const b = target.trim().toLowerCase();
+            if (!a || !b) return false;
+            if (a === b) return true;
+            const numA = a.match(/^bài\s+(\d+)\s*[:.-]/);
+            const numB = b.match(/^bài\s+(\d+)\s*[:.-]/);
+            if (numA && numB) return numA[1] === numB[1];
+            return false;
+          };
           const count = countParam === 'all'
             ? Math.min(40, bankQuestions.filter(q => {
                 if (mode === 'lesson') {
-                  const lessonMatch = q.lesson === filter || q.lesson?.toLowerCase().includes((filter || '').toLowerCase());
+                  const lessonMatch = matchesLessonStrict(q.lesson, filter);
                   return lessonMatch && (!formatParam || q.type === formatParam);
                 }
                 if (mode === 'topic') {
@@ -182,7 +193,7 @@ export default function Quiz() {
                 }
                 if (mode === 'format') {
                   const formatMatch = q.type === filter;
-                  return formatMatch && (!lessonParam || q.lesson === lessonParam);
+                  return formatMatch && (!lessonParam || matchesLessonStrict(q.lesson, lessonParam));
                 }
                 return true;
               }).length || 20)
@@ -243,13 +254,21 @@ export default function Quiz() {
     };
 
     const loadStaticQuestions = (allBankQuestions: Question[] = questionBankService.getAllQuestionsSync()) => {
+      const matchesLessonStrict = (qLesson: string | undefined, target: string) => {
+        if (!qLesson || !target) return false;
+        const a = qLesson.trim().toLowerCase();
+        const b = target.trim().toLowerCase();
+        if (!a || !b) return false;
+        if (a === b) return true;
+        const numA = a.match(/^bài\s+(\d+)\s*[:.-]/);
+        const numB = b.match(/^bài\s+(\d+)\s*[:.-]/);
+        if (numA && numB) return numA[1] === numB[1];
+        return false;
+      };
+
       let preferredPool = allBankQuestions;
       if (mode === 'lesson' && filter) {
-        preferredPool = allBankQuestions.filter(q =>
-          q.lesson === filter ||
-          q.lesson?.toLowerCase().includes(filter.toLowerCase()) ||
-          filter.toLowerCase().includes(q.lesson?.toLowerCase() || '')
-        );
+        preferredPool = allBankQuestions.filter(q => matchesLessonStrict(q.lesson, filter));
         if (formatParam) {
           preferredPool = preferredPool.filter(q => q.type === formatParam);
         }
@@ -261,11 +280,7 @@ export default function Quiz() {
       } else if (mode === 'format' && filter) {
         preferredPool = allBankQuestions.filter(q => q.type === filter);
         if (lessonParam) {
-          preferredPool = preferredPool.filter(q =>
-            q.lesson === lessonParam ||
-            q.lesson?.toLowerCase().includes(lessonParam.toLowerCase()) ||
-            lessonParam.toLowerCase().includes(q.lesson?.toLowerCase() || '')
-          );
+          preferredPool = preferredPool.filter(q => matchesLessonStrict(q.lesson, lessonParam));
         }
       }
 

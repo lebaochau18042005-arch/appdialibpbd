@@ -20,6 +20,8 @@ export interface BaseQuestion {
   explanation?: string;
   tips?: string;
   mnemonics?: string;
+  /** true nếu câu hỏi tải lên chưa khớp được đáp án tự động và cần giáo viên kiểm duyệt */
+  needsAnswerReview?: boolean;
 }
 
 export interface MultipleChoiceQuestion extends BaseQuestion {

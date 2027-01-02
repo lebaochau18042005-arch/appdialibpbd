@@ -54,8 +54,11 @@ Nghị quyết 202/2025/QH15 của Quốc hội (hiệu lực 1/7/2025) sắp x�
 - Quảng Ninh (giữ nguyên), Cao Bằng (giữ nguyên), Lạng Sơn (giữ nguyên)
 - Lai Châu (giữ nguyên), Điện Biên (giữ nguyên), Sơn La (giữ nguyên)
 - Thanh Hóa (giữ nguyên), Nghệ An (giữ nguyên), Hà Tĩnh (giữ nguyên)
-- Đắk Lắk (giữ nguyên), Đồng Nai (giữ nguyên), Tây Ninh (giữ nguyên)
-- Vĩnh Long (giữ nguyên), Đồng Tháp (giữ nguyên)
+- Đắk Lắk = Đắk Lắk cũ + Phú Yên
+- Đồng Nai = Đồng Nai cũ + Bình Phước
+- Tây Ninh = Tây Ninh cũ + Long An
+- Vĩnh Long = Vĩnh Long cũ + Bến Tre + Trà Vinh
+- Đồng Tháp = Đồng Tháp cũ + Tiền Giang
 - Tuyên Quang = Tuyên Quang cũ + Hà Giang
 - Lào Cai = Lào Cai cũ + Yên Bái
 - Thái Nguyên = Thái Nguyên cũ + Bắc Kạn
@@ -72,12 +75,12 @@ Nghị quyết 202/2025/QH15 của Quốc hội (hiệu lực 1/7/2025) sắp x�
 - An Giang = An Giang cũ + Kiên Giang
 
 ### Thay đổi vùng kinh tế - xã hội (theo TT 17/2025/TT-BGDĐT):
-- Vùng Đông Nam Bộ: TP HCM (đã gồm Bình Dương + BRVT), Đồng Nai, Tây Ninh
+- Vùng Đông Nam Bộ: TP HCM (đã gồm Bình Dương + BRVT), Đồng Nai (đã gồm Bình Phước), Tây Ninh (đã gồm Long An)
 - Vùng Đồng bằng sông Hồng: Hà Nội, Hải Phòng (đã gồm Hải Dương), Quảng Ninh, Bắc Ninh (đã gồm Bắc Giang), Hưng Yên (đã gồm Thái Bình), Ninh Bình (đã gồm Hà Nam + Nam Định)
-- Vùng Đồng bằng sông Cửu Long: Cần Thơ (đã gồm Hậu Giang + Sóc Trăng), Vĩnh Long, Đồng Tháp, An Giang (đã gồm Kiên Giang), Cà Mau (đã gồm Bạc Liêu)
+- Vùng Đồng bằng sông Cửu Long: Cần Thơ (đã gồm Hậu Giang + Sóc Trăng), Vĩnh Long (đã gồm Bến Tre + Trà Vinh), Đồng Tháp (đã gồm Tiền Giang), An Giang (đã gồm Kiên Giang), Cà Mau (đã gồm Bạc Liêu)
 - Vùng Trung du và miền núi phía Bắc: Tuyên Quang (đã gồm Hà Giang), Lào Cai (đã gồm Yên Bái), Thái Nguyên (đã gồm Bắc Kạn), Phú Thọ (đã gồm Hòa Bình + Vĩnh Phúc), Cao Bằng, Lạng Sơn, Lai Châu, Điện Biên, Sơn La
 - Vùng Bắc Trung Bộ: Thanh Hóa, Nghệ An, Hà Tĩnh, Quảng Trị (đã gồm Quảng Bình), TP Huế
-- Vùng Nam Trung Bộ: (Bao gồm Duyên hải Nam Trung Bộ cũ + khu vực Tây Nguyên cũ): Đà Nẵng (đã gồm Quảng Nam), Quảng Ngãi (đã gồm Kon Tum), Gia Lai (đã gồm Bình Định), Khánh Hòa (đã gồm Ninh Thuận), Đắk Lắk, Lâm Đồng (đã gồm Đắk Nông + Bình Thuận).
+- Vùng Nam Trung Bộ: (Bao gồm Duyên hải Nam Trung Bộ cũ + khu vực Tây Nguyên cũ): Đà Nẵng (đã gồm Quảng Nam), Quảng Ngãi (đã gồm Kon Tum), Gia Lai (đã gồm Bình Định), Khánh Hòa (đã gồm Ninh Thuận), Đắk Lắk (đã gồm Phú Yên), Lâm Đồng (đã gồm Đắk Nông + Bình Thuận).
 ⚠️ KHÁI NIỆM "VÙNG TÂY NGUYÊN" ĐÃ BỊ BỘ GIÁO DỤC XÓA BỎ HOÀN TOÀN TỪ 1/7/2025 (GỘP VÀO NAM TRUNG BỘ). CẤM SỬ DỤNG "TÂY NGUYÊN" LÀM ĐÁP ÁN ĐÚNG TRONG MỌI CÂU HỎI VỀ VÙNG.
 
 ### BỘ SÁCH GIÁO KHOA ÁP DỤNG: KẾT NỐI TRI THỨC VỚI CUỘC SỐNG (NXB GIÁO DỤC VIỆT NAM)

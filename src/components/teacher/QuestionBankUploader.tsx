@@ -2,7 +2,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import * as mammoth from 'mammoth';
 import {
   Upload, FileText, CheckCircle2, AlertTriangle, Trash2, Sparkles,
-  Database, Search, BookOpen, Filter, Save, Loader2, X, Layers, CheckSquare, FileCheck2
+  Database, Search, BookOpen, Filter, Save, Loader2, X, Layers, FileCheck2,
+  Eye, EyeOff, ClipboardPaste, Edit3, ShieldAlert, Check
 } from 'lucide-react';
 import { Question, QuestionType } from '../../types';
 import { KNTT_PARTS } from '../../utils/knttCurriculum';
@@ -10,10 +11,18 @@ import {
   parseQuestionBankFromHtml,
   parseQuestionBankFromText,
   getTopicForLesson,
+  normalizeBrokenPdfText,
+  analyzeBankAnswerHealth,
+  applyAnswerKeyToQuestions,
   ParsedBankResult,
 } from '../../utils/questionBankParser';
-import { questionBankService, useQuestionBank } from '../../services/questionBankService';
-import { extractQuestionsFromMedia, generateExamFromContext } from '../../services/ai';
+import {
+  questionBankService,
+  resolveBatchStatus,
+  useQuestionBank,
+  QuestionBankBatchStatus,
+} from '../../services/questionBankService';
+import { extractQuestionsFromMedia, generateExamFromContext, generateAnswersForQuestions } from '../../services/ai';
 import { cn } from '../../utils/cn';
 import DataTableChart from '../exam/DataTableChart';
 
@@ -43,24 +52,39 @@ async function readPdfText(file: File): Promise<string> {
     const lines: string[] = [];
     let currentLine = '';
     let lastY: number | null = null;
+    let lastEndX: number | null = null;
     for (const item of content.items as any[]) {
+      const str: string = item.str || '';
+      const x = item.transform?.[4];
       const y = item.transform?.[5];
-      if (lastY !== null && typeof y === 'number' && Math.abs(y - lastY) > 4) {
+      const fontSize = Math.abs(item.transform?.[0] || item.height || 10);
+      const width = typeof item.width === 'number' ? item.width : 0;
+
+      if (lastY !== null && typeof y === 'number' && Math.abs(y - lastY) > Math.max(4, fontSize * 0.4)) {
         if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = item.str || '';
-      } else {
-        currentLine += (currentLine && item.str && !currentLine.endsWith(' ') ? ' ' : '') + (item.str || '');
+        currentLine = str;
+      } else if (!currentLine) {
+        currentLine = str;
+      } else if (str) {
+        // Chỉ chèn khoảng trắng khi khoảng cách X thực sự lớn hơn khe giữa các chữ cái (tránh tách "trữ  lượ ng")
+        const gap = typeof x === 'number' && lastEndX !== null ? x - lastEndX : null;
+        const needsSpace =
+          !currentLine.endsWith(' ') &&
+          !str.startsWith(' ') &&
+          (gap === null ? true : gap > fontSize * 0.16);
+        currentLine += (needsSpace ? ' ' : '') + str;
       }
       if (typeof y === 'number') lastY = y;
+      if (typeof x === 'number') lastEndX = x + width;
     }
     if (currentLine.trim()) lines.push(currentLine.trim());
     pages.push(lines.join('\n'));
   }
-  return pages.join('\n\n');
+  return normalizeBrokenPdfText(pages.join('\n\n'));
 }
 
 export default function QuestionBankUploader({ teacherName, teacherEmail }: QuestionBankUploaderProps) {
-  const { allQuestions, customQuestions, batches } = useQuestionBank();
+  const { allQuestions, allTeacherQuestions, customQuestions, publishedCustomQuestions, batches } = useQuestionBank();
   const defaultCount = questionBankService.getDefaultQuestions().length;
 
   const [subTab, setSubTab] = useState<'upload' | 'manage'>('upload');
@@ -78,30 +102,71 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
   // ── Preview States ──
   const [previewQuestions, setPreviewQuestions] = useState<Question[]>([]);
   const [previewWarnings, setPreviewWarnings] = useState<string[]>([]);
-  const [previewFormatFilter, setPreviewFormatFilter] = useState<'all' | QuestionType>('all');
+  const [previewFormatFilter, setPreviewFormatFilter] = useState<'all' | 'unverified' | QuestionType>('all');
+  const [showPreviewPasteKey, setShowPreviewPasteKey] = useState(false);
+  const [previewPasteKeyText, setPreviewPasteKeyText] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string>('');
 
   // ── Manage Bank States ──
+  const [manageBatchId, setManageBatchId] = useState<string>('all');
   const [manageLesson, setManageLesson] = useState<string>('all');
   const [manageFormat, setManageFormat] = useState<'all' | QuestionType>('all');
   const [manageSource, setManageSource] = useState<'all' | 'custom' | 'default'>('all');
+  const [manageOnlySuspect, setManageOnlySuspect] = useState<boolean>(false);
   const [manageSearch, setManageSearch] = useState<string>('');
   const [managePage, setManagePage] = useState<number>(1);
   const PAGE_SIZE = 25;
 
+  // ── Retroactive Answer-Key Import / AI Solve / Inline Edit States ──
+  const [importKeyBatchId, setImportKeyBatchId] = useState<string | null>(null);
+  const [importKeyText, setImportKeyText] = useState<string>('');
+  const [importKeyFile, setImportKeyFile] = useState<File | null>(null);
+  const [isApplyingKey, setIsApplyingKey] = useState(false);
+  const [aiSolvingBatchId, setAiSolvingBatchId] = useState<string | null>(null);
+  const [aiSolveStatus, setAiSolveStatus] = useState<string>('');
+  const [editingExpId, setEditingExpId] = useState<string | null>(null);
+  const [editingExpDraft, setEditingExpDraft] = useState<string>('');
+  const [saDrafts, setSaDrafts] = useState<Record<string, { val: string; unit: string }>>({});
+
   const qFileInputRef = useRef<HTMLInputElement>(null);
   const aFileInputRef = useRef<HTMLInputElement>(null);
+  const manageSectionRef = useRef<HTMLDivElement>(null);
 
   // ── Bank Stats ──
+  const draftCustomCount = Math.max(0, customQuestions.length - publishedCustomQuestions.length);
+  const draftBatchesCount = useMemo(
+    () => batches.filter(b => resolveBatchStatus(b) === 'draft').length,
+    [batches]
+  );
+
   const totalStats = useMemo(() => ({
     total: allQuestions.length,
+    teacherTotal: allTeacherQuestions.length,
     defaultCount,
     customCount: customQuestions.length,
+    publishedCustomCount: publishedCustomQuestions.length,
+    draftCustomCount,
     mc: allQuestions.filter(q => q.type === 'multiple_choice').length,
     tf: allQuestions.filter(q => q.type === 'true_false').length,
     sa: allQuestions.filter(q => q.type === 'short_answer').length,
-  }), [allQuestions, customQuestions, defaultCount]);
+  }), [allQuestions, allTeacherQuestions, customQuestions, publishedCustomQuestions, draftCustomCount, defaultCount]);
+
+  const batchHealthMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof analyzeBankAnswerHealth>>();
+    for (const b of batches) {
+      map.set(b.id, analyzeBankAnswerHealth(b.questions || []));
+    }
+    return map;
+  }, [batches]);
+
+  const allSuspectQuestionIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const health of batchHealthMap.values()) {
+      for (const id of health.suspectQuestionIds) set.add(id);
+    }
+    return set;
+  }, [batchHealthMap]);
 
   const customQuestionBatchMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -115,11 +180,11 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
 
   const lessonCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const q of allQuestions) {
+    for (const q of allTeacherQuestions) {
       if (q.lesson) counts[q.lesson] = (counts[q.lesson] || 0) + 1;
     }
     return counts;
-  }, [allQuestions]);
+  }, [allTeacherQuestions]);
 
   // ── File Handlers ──
   const handleSelectQuestionFile = (file: File | null) => {
@@ -156,6 +221,8 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
           const aBuf = await answerFile.arrayBuffer();
           const aRes = await mammoth.convertToHtml({ arrayBuffer: aBuf });
           answerHtml = aRes.value;
+        } else if (aExt === 'pdf') {
+          answerText = await readPdfText(answerFile);
         } else {
           answerText = await answerFile.text();
         }
@@ -234,7 +301,9 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
           const aExt = answerFile.name.split('.').pop()?.toLowerCase() || '';
           const aText = aExt === 'docx'
             ? (await mammoth.extractRawText({ arrayBuffer: await answerFile.arrayBuffer() })).value
-            : await answerFile.text();
+            : aExt === 'pdf'
+              ? await readPdfText(answerFile)
+              : await answerFile.text();
           combined += `\n\n--- ĐÁP ÁN KÈM THEO ---\n${aText}`;
         }
         aiQuestions = await generateExamFromContext(combined);
@@ -287,8 +356,28 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
     setPreviewQuestions(prev => prev.map(q => ({ ...q, lesson, topic })));
   };
 
-  const handleSaveToBank = async () => {
+  const handleApplyPasteKeyToPreview = () => {
+    if (!previewPasteKeyText.trim() || previewQuestions.length === 0) return;
+    const res = applyAnswerKeyToQuestions(previewQuestions, { answerText: previewPasteKeyText });
+    setPreviewQuestions(res.questions);
+    setSaveMessage(`✅ Đã khớp và cập nhật đáp án cho ${res.matchedCount}/${res.totalCount} câu trong khung xem trước.`);
+    setShowPreviewPasteKey(false);
+    setPreviewPasteKeyText('');
+  };
+
+  const handleSaveToBank = async (targetStatus: QuestionBankBatchStatus) => {
     if (previewQuestions.length === 0) return;
+
+    const health = analyzeBankAnswerHealth(previewQuestions);
+    if (targetStatus === 'published' && health.hasCriticalIssues) {
+      const ok = window.confirm(
+        `⚠️ PHÁT HIỆN VẤN ĐỀ ĐÁP ÁN:\n- ${health.issues.join('\n- ')}\n\n` +
+        `Khuyến nghị chọn "Lưu Bản nháp (Ẩn với HS)" để chỉnh đáp án trước.\n\n` +
+        `Thầy/cô vẫn muốn PHÁT HÀNH NGAY cho học sinh chứ?`
+      );
+      if (!ok) return;
+    }
+
     setIsSaving(true);
     setParseError('');
     try {
@@ -308,15 +397,23 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
         lessonScope,
         uploadedBy: teacherName || 'Giáo viên',
         teacherEmail,
+        status: targetStatus,
         questions: previewQuestions,
       });
 
       const savedCount = previewQuestions.length;
-      setSaveMessage(
-        syncedToCloud
-          ? `✅ Đã lưu thành công ${savedCount} câu hỏi vào Ngân hàng App và đồng bộ lên hệ thống! Học sinh có thể luyện tập ngay theo Bài học & Dạng thức.`
-          : `✅ Đã lưu ${savedCount} câu hỏi vào Ngân hàng cục bộ trên trình duyệt (đang chờ đồng bộ đám mây).`
-      );
+      if (targetStatus === 'draft') {
+        setSaveMessage(
+          `🔒 Đã lưu ${savedCount} câu ở chế độ BẢN NHÁP (ẩn khỏi học sinh)${syncedToCloud ? ' và đồng bộ đám mây' : ''}. Thầy/cô vào tab "Quản lý & Duyệt" để sửa/nạp đáp án rồi bấm "Phát hành cho HS".`
+        );
+        setSubTab('manage');
+      } else {
+        setSaveMessage(
+          syncedToCloud
+            ? `✅ Đã lưu và PHÁT HÀNH ${savedCount} câu hỏi lên hệ thống! Học sinh có thể luyện tập ngay theo Bài học & Dạng thức.`
+            : `✅ Đã lưu ${savedCount} câu hỏi cục bộ trên trình duyệt (đang chờ đồng bộ đám mây).`
+        );
+      }
       setPreviewQuestions([]);
       setPreviewWarnings([]);
       setQuestionFile(null);
@@ -331,30 +428,173 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
     }
   };
 
+  // ── Manage Batch & Inline Question Handlers ──
+  const handleToggleBatchStatus = async (batchId: string) => {
+    const batch = batches.find(b => b.id === batchId);
+    if (!batch) return;
+    const currentStatus = resolveBatchStatus(batch);
+    const nextStatus: QuestionBankBatchStatus = currentStatus === 'published' ? 'draft' : 'published';
+
+    if (nextStatus === 'published') {
+      const health = batchHealthMap.get(batchId);
+      if (health?.hasCriticalIssues) {
+        const ok = window.confirm(
+          `⚠️ Bộ "${batch.title}" vẫn còn vấn đề về đáp án:\n- ${health.issues.join('\n- ')}\n\n` +
+          `Khuyến nghị nạp/chỉnh đáp án trước khi phát hành. Thầy/cô vẫn muốn phát hành cho học sinh?`
+        );
+        if (!ok) return;
+      }
+    }
+
+    await questionBankService.setBatchStatus(batchId, nextStatus);
+    setSaveMessage(
+      nextStatus === 'published'
+        ? `🚀 Đã PHÁT HÀNH bộ "${batch.title}" (${batch.questions.length} câu) — học sinh có thể luyện tập ngay!`
+        : `🔒 Đã chuyển bộ "${batch.title}" về BẢN NHÁP — học sinh sẽ không nhìn thấy bộ này cho đến khi phát hành lại.`
+    );
+  };
+
+  const handleApplyAnswerKeyToBatch = async () => {
+    if (!importKeyBatchId) return;
+    const batch = batches.find(b => b.id === importKeyBatchId);
+    if (!batch) return;
+    if (!importKeyFile && !importKeyText.trim()) {
+      setParseError('Vui lòng chọn File đáp án (.docx/.pdf/.txt) hoặc dán bảng đáp án vào ô văn bản.');
+      return;
+    }
+
+    setIsApplyingKey(true);
+    setParseError('');
+    try {
+      let answerHtml: string | undefined;
+      let answerText: string | undefined = importKeyText.trim() || undefined;
+      if (importKeyFile) {
+        const ext = importKeyFile.name.split('.').pop()?.toLowerCase() || '';
+        if (ext === 'docx') {
+          const buf = await importKeyFile.arrayBuffer();
+          const res = await mammoth.convertToHtml({ arrayBuffer: buf });
+          answerHtml = res.value;
+        } else if (ext === 'pdf') {
+          const pdfTxt = await readPdfText(importKeyFile);
+          answerText = [pdfTxt, answerText].filter(Boolean).join('\n');
+        } else {
+          answerText = [await importKeyFile.text(), answerText].filter(Boolean).join('\n');
+        }
+      }
+
+      const applied = applyAnswerKeyToQuestions(batch.questions, { answerHtml, answerText });
+      await questionBankService.updateBatchQuestions(batch.id, applied.questions);
+      setSaveMessage(
+        `✅ Đã nạp đáp án và cập nhật ${applied.matchedCount}/${applied.totalCount} câu trong bộ "${batch.title}". Hãy kiểm tra lại rồi bấm "Phát hành cho HS" khi đã sẵn sàng!`
+      );
+      setImportKeyBatchId(null);
+      setImportKeyText('');
+      setImportKeyFile(null);
+    } catch (err: any) {
+      setParseError(err?.message || 'Lỗi khi đọc và nạp đáp án.');
+    } finally {
+      setIsApplyingKey(false);
+    }
+  };
+
+  const handleAiSolveBatch = async (batchId: string) => {
+    const batch = batches.find(b => b.id === batchId);
+    if (!batch) return;
+    const health = batchHealthMap.get(batchId);
+    const targetQuestions = batch.questions.filter(q =>
+      q.needsAnswerReview || health?.suspectQuestionIds.has(q.id)
+    );
+    const toSolve = (targetQuestions.length > 0 ? targetQuestions : batch.questions).slice(0, 20);
+    if (toSolve.length === 0) return;
+
+    const ok = window.confirm(
+      `AI (Gemini) sẽ tự giải và gợi ý đáp án + lời giải cho ${toSolve.length} câu hỏi đầu tiên đang thiếu/nghi sai trong bộ "${batch.title}".\n` +
+      `(Bộ câu hỏi vẫn giữ nguyên ở trạng thái Bản nháp để thầy/cô kiểm tra lại trước khi phát hành).\n\nTiếp tục?`
+    );
+    if (!ok) return;
+
+    setAiSolvingBatchId(batchId);
+    setAiSolveStatus(`AI đang giải ${toSolve.length} câu hỏi...`);
+    setParseError('');
+    try {
+      const solved = await generateAnswersForQuestions(toSolve);
+      const solvedMap = new Map(solved.map(q => [q.id, { ...q, needsAnswerReview: false }]));
+      const merged = batch.questions.map(q => solvedMap.get(q.id) || q);
+      await questionBankService.updateBatchQuestions(batch.id, merged);
+      setSaveMessage(
+        `🤖 AI đã gợi ý đáp án cho ${solved.length} câu trong bộ "${batch.title}" (vẫn giữ Bản nháp). Thầy/cô hãy rà soát lại rồi phát hành cho học sinh!`
+      );
+      setManageBatchId(batch.id);
+      setManageSource('custom');
+      setManagePage(1);
+    } catch (err: any) {
+      setParseError(err?.message || 'Lỗi khi nhờ AI gợi ý đáp án. Hãy kiểm tra Gemini API Key trong Settings.');
+    } finally {
+      setAiSolvingBatchId(null);
+      setAiSolveStatus('');
+    }
+  };
+
+  const handleInlineUpdateManagedQuestion = async (batchId: string, q: Question, patch: Partial<Question>) => {
+    const updated: Question = {
+      ...q,
+      ...patch,
+      needsAnswerReview: false,
+    } as Question;
+    await questionBankService.updateQuestion(batchId, q.id, updated);
+  };
+
+  const handleBulkReassignFilteredLesson = async (newLesson: string) => {
+    if (!newLesson || manageBatchId === 'all') return;
+    const batch = batches.find(b => b.id === manageBatchId);
+    if (!batch) return;
+    const filteredIds = new Set(managedQuestions.map(q => q.id));
+    if (filteredIds.size === 0) return;
+
+    const ok = window.confirm(
+      `Gán lại bài học "${newLesson}" cho toàn bộ ${filteredIds.size} câu đang khớp bộ lọc hiện tại trong bộ "${batch.title}"?`
+    );
+    if (!ok) return;
+
+    const newTopic = getTopicForLesson(newLesson);
+    const updatedQuestions = batch.questions.map(q =>
+      filteredIds.has(q.id) ? { ...q, lesson: newLesson, topic: newTopic } : q
+    );
+    await questionBankService.updateBatchQuestions(batch.id, updatedQuestions);
+    setSaveMessage(`✅ Đã chuyển ${filteredIds.size} câu sang "${newLesson}".`);
+  };
+
   // ── Preview filtered list & stats ──
+  const previewHealth = useMemo(() => analyzeBankAnswerHealth(previewQuestions), [previewQuestions]);
+
   const previewStats = useMemo(() => ({
     total: previewQuestions.length,
     mc: previewQuestions.filter(q => q.type === 'multiple_choice').length,
     tf: previewQuestions.filter(q => q.type === 'true_false').length,
     sa: previewQuestions.filter(q => q.type === 'short_answer').length,
-  }), [previewQuestions]);
+    unverified: previewHealth.suspectQuestionIds.size,
+  }), [previewQuestions, previewHealth]);
 
-  const filteredPreview = useMemo(
-    () => previewFormatFilter === 'all'
-      ? previewQuestions
-      : previewQuestions.filter(q => q.type === previewFormatFilter),
-    [previewQuestions, previewFormatFilter]
-  );
+  const filteredPreview = useMemo(() => {
+    if (previewFormatFilter === 'all') return previewQuestions;
+    if (previewFormatFilter === 'unverified') {
+      return previewQuestions.filter(q => q.needsAnswerReview || previewHealth.suspectQuestionIds.has(q.id));
+    }
+    return previewQuestions.filter(q => q.type === previewFormatFilter);
+  }, [previewQuestions, previewFormatFilter, previewHealth]);
 
-  // ── Manage filtered list ──
+  // ── Manage filtered list (dùng allTeacherQuestions gồm cả Bản nháp) ──
   const managedQuestions = useMemo(() => {
     const qLower = manageSearch.trim().toLowerCase();
-    return allQuestions.filter(q => {
-      const isCustom = customQuestionBatchMap.has(q.id);
+    return allTeacherQuestions.filter(q => {
+      const qBatchId = customQuestionBatchMap.get(q.id);
+      const isCustom = Boolean(qBatchId);
+      if (manageBatchId !== 'all' && qBatchId !== manageBatchId) return false;
       if (manageSource === 'custom' && !isCustom) return false;
       if (manageSource === 'default' && isCustom) return false;
       if (manageLesson !== 'all' && q.lesson !== manageLesson) return false;
       if (manageFormat !== 'all' && q.type !== manageFormat) return false;
+      if (manageOnlySuspect && !q.needsAnswerReview && !allSuspectQuestionIds.has(q.id)) return false;
       if (qLower) {
         const matchText = (q.text || '').toLowerCase().includes(qLower) ||
           (q.lesson || '').toLowerCase().includes(qLower) ||
@@ -363,7 +603,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
       }
       return true;
     });
-  }, [allQuestions, customQuestionBatchMap, manageSource, manageLesson, manageFormat, manageSearch]);
+  }, [allTeacherQuestions, customQuestionBatchMap, manageBatchId, manageSource, manageLesson, manageFormat, manageOnlySuspect, allSuspectQuestionIds, manageSearch]);
 
   const totalPages = Math.max(1, Math.ceil(managedQuestions.length / PAGE_SIZE));
   const pagedQuestions = managedQuestions.slice((managePage - 1) * PAGE_SIZE, managePage * PAGE_SIZE);
@@ -380,7 +620,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
             <div>
               <h2 className="text-xl font-black text-slate-900">Ngân Hàng Câu Hỏi Theo Bài & Dạng Thức</h2>
               <p className="text-xs sm:text-sm text-slate-500">
-                Tải file Word/PDF/TXT theo từng bài học — tự động phân loại 3 dạng thức và đồng bộ ngay vào mục Luyện tập của học sinh
+                Tải file Word/PDF/TXT — lưu Bản nháp để kiểm tra & chỉnh sửa đáp án trước khi Phát hành cho học sinh
               </p>
             </div>
           </div>
@@ -404,7 +644,12 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                 subTab === 'manage' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
               )}
             >
-              <Layers size={14} /> Quản lý ({totalStats.total})
+              <Layers size={14} /> Quản lý & Duyệt ({totalStats.teacherTotal})
+              {draftBatchesCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-700 text-[10px] font-black">
+                  {draftBatchesCount} nháp
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -412,11 +657,16 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
         {/* 4 Summary Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-5">
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
-            <div className="text-[11px] font-bold text-slate-500 uppercase">Tổng câu hỏi App</div>
+            <div className="text-[11px] font-bold text-slate-500 uppercase">Học sinh đang thấy</div>
             <div className="text-2xl font-black text-slate-900 mt-1">{totalStats.total}</div>
             <div className="text-[11px] text-slate-500 mt-0.5">
-              {totalStats.defaultCount} mặc định • <span className="text-emerald-600 font-bold">+{totalStats.customCount} GV tải lên</span>
+              {totalStats.defaultCount} mặc định • <span className="text-emerald-600 font-bold">+{totalStats.publishedCustomCount} đã phát hành</span>
             </div>
+            {totalStats.draftCustomCount > 0 && (
+              <div className="text-[11px] text-amber-700 font-bold mt-0.5">
+                🔒 {totalStats.draftCustomCount} câu đang ẩn (Bản nháp)
+              </div>
+            )}
           </div>
           <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-100">
             <div className="text-[11px] font-bold text-sky-600 uppercase">Phần I: Trắc nghiệm</div>
@@ -576,7 +826,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                 <input
                   ref={aFileInputRef}
                   type="file"
-                  accept=".docx,.txt,.md"
+                  accept=".docx,.pdf,.txt,.md"
                   className="hidden"
                   onChange={e => setAnswerFile(e.target.files?.[0] || null)}
                 />
@@ -653,12 +903,19 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
 
           {/* ── Bước 3: Xem trước & chỉnh sửa trước khi lưu ── */}
           {previewQuestions.length > 0 && (
-            <div className="bg-white rounded-3xl border-2 border-emerald-200 shadow-sm p-6 space-y-5">
+            <div className={cn(
+              'bg-white rounded-3xl border-2 shadow-sm p-6 space-y-5',
+              previewHealth.hasCriticalIssues ? 'border-amber-300' : 'border-emerald-200'
+            )}>
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
                 <div>
                   <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                    <CheckCircle2 className="text-emerald-600" size={20} />
-                    Xem trước & Xác nhận ({previewStats.total} câu hỏi)
+                    {previewHealth.hasCriticalIssues ? (
+                      <ShieldAlert className="text-amber-600" size={20} />
+                    ) : (
+                      <CheckCircle2 className="text-emerald-600" size={20} />
+                    )}
+                    Xem trước & Kiểm duyệt ({previewStats.total} câu hỏi)
                   </h3>
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-sky-100 text-sky-700">
@@ -670,28 +927,68 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                     <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-700">
                       Phần III (TLN): {previewStats.sa}
                     </span>
+                    {previewStats.unverified > 0 && (
+                      <span className="text-xs font-black px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700">
+                        ⚠️ Cần duyệt đáp án: {previewStats.unverified}
+                      </span>
+                    )}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => { setPreviewQuestions([]); setPreviewWarnings([]); }}
-                    className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs"
+                    onClick={() => { setPreviewQuestions([]); setPreviewWarnings([]); setShowPreviewPasteKey(false); }}
+                    className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs"
                   >
-                    Hủy xem trước
+                    Hủy
                   </button>
                   <button
                     type="button"
                     disabled={isSaving}
-                    onClick={handleSaveToBank}
-                    className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-lg shadow-emerald-200 flex items-center gap-2 disabled:opacity-50"
+                    onClick={() => handleSaveToBank('draft')}
+                    className={cn(
+                      'px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 disabled:opacity-50 transition-all',
+                      previewHealth.hasCriticalIssues
+                        ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-lg shadow-amber-200'
+                        : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300'
+                    )}
                   >
-                    {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-                    Lưu {previewStats.total} câu vào Ngân hàng App
+                    {isSaving ? <Loader2 size={15} className="animate-spin" /> : <EyeOff size={15} />}
+                    Lưu Bản nháp (Ẩn với HS)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleSaveToBank('published')}
+                    className={cn(
+                      'px-5 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 disabled:opacity-50 transition-all',
+                      previewHealth.hasCriticalIssues
+                        ? 'bg-slate-200 hover:bg-emerald-600 hover:text-white text-slate-700'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-200'
+                    )}
+                  >
+                    {isSaving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+                    Lưu & Phát hành cho HS
                   </button>
                 </div>
               </div>
+
+              {/* Cảnh báo chất lượng đáp án */}
+              {previewHealth.hasCriticalIssues && (
+                <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-200 text-rose-800 text-xs space-y-1.5">
+                  <div className="font-black text-sm flex items-center gap-2">
+                    <ShieldAlert size={16} className="shrink-0 text-rose-600" />
+                    Cảnh báo: Nhiều câu chưa có đáp án chuẩn — KHÔNG nên phát hành ngay!
+                  </div>
+                  {previewHealth.issues.map((issue, idx) => (
+                    <div key={idx} className="font-semibold">• {issue}</div>
+                  ))}
+                  <div className="pt-1 text-rose-700">
+                    👉 Hãy bấm <strong>"Dán nhanh bảng đáp án"</strong> bên dưới, sửa trực tiếp từng câu, hoặc bấm <strong>"Lưu Bản nháp (Ẩn với HS)"</strong> để chỉnh sau mà không ảnh hưởng học sinh.
+                  </div>
+                </div>
+              )}
 
               {/* Tên đợt tải lên + Gán nhanh bài học */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-100">
@@ -728,6 +1025,46 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                 </div>
               </div>
 
+              {/* Dán nhanh bảng đáp án ngay trong Preview */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewPasteKey(v => !v)}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-black flex items-center gap-1.5"
+                >
+                  <ClipboardPaste size={14} />
+                  {showPreviewPasteKey ? 'Ẩn khung dán bảng đáp án' : '📋 Dán nhanh bảng đáp án (vd: 1.B 2.C 3.A...)'}
+                </button>
+                {showPreviewPasteKey && (
+                  <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-200 space-y-2.5">
+                    <textarea
+                      rows={4}
+                      value={previewPasteKeyText}
+                      onChange={e => setPreviewPasteKeyText(e.target.value)}
+                      placeholder={'Dán đáp án từ file Word/PDF vào đây, ví dụ:\n1.B 2.C 3.A 4.D 5.B\nhoặc:\nCâu 1: a-Đ, b-S, c-Đ, d-S\nCâu 1: 14,5 giờ'}
+                      className="w-full p-3 rounded-xl border border-indigo-200 bg-white text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => { setShowPreviewPasteKey(false); setPreviewPasteKeyText(''); }}
+                        className="px-3 py-1.5 rounded-lg bg-white text-slate-600 text-xs font-bold border border-slate-200"
+                      >
+                        Đóng
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!previewPasteKeyText.trim()}
+                        onClick={handleApplyPasteKeyToPreview}
+                        className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black disabled:opacity-40"
+                      >
+                        Áp dụng bảng đáp án
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Warnings */}
               {previewWarnings.length > 0 && (
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs space-y-1">
@@ -744,6 +1081,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
               <div className="flex flex-wrap gap-2">
                 {([
                   { val: 'all', label: `Tất cả (${previewStats.total})` },
+                  ...(previewStats.unverified > 0 ? [{ val: 'unverified' as const, label: `⚠️ Chưa có đáp án (${previewStats.unverified})` }] : []),
                   { val: 'multiple_choice', label: `Phần I: TN (${previewStats.mc})` },
                   { val: 'true_false', label: `Phần II: Đ/S (${previewStats.tf})` },
                   { val: 'short_answer', label: `Phần III: TLN (${previewStats.sa})` },
@@ -755,8 +1093,8 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                     className={cn(
                       'px-3 py-1.5 rounded-xl text-xs font-bold transition-all',
                       previewFormatFilter === f.val
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        ? f.val === 'unverified' ? 'bg-rose-600 text-white shadow-sm' : 'bg-indigo-600 text-white shadow-sm'
+                        : f.val === 'unverified' ? 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     )}
                   >
                     {f.label}
@@ -766,190 +1104,226 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
 
               {/* Preview cards */}
               <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
-                {filteredPreview.map((q, idx) => (
-                  <div key={q.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/40 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="w-7 h-7 rounded-lg bg-slate-800 text-white text-xs font-black flex items-center justify-center">
-                          {idx + 1}
-                        </span>
-                        <span className={cn(
-                          'text-[10px] font-black uppercase px-2 py-0.5 rounded-md',
-                          q.type === 'multiple_choice'
-                            ? 'bg-sky-100 text-sky-700'
-                            : q.type === 'true_false'
-                              ? 'bg-teal-100 text-teal-700'
-                              : 'bg-amber-100 text-amber-700'
-                        )}>
-                          {FORMAT_LABELS[q.type]}
-                        </span>
-                        <select
-                          value={q.lesson || ''}
-                          onChange={e => {
-                            const newLesson = e.target.value;
-                            updatePreviewQuestion(q.id, item => ({
-                              ...item,
-                              lesson: newLesson,
-                              topic: getTopicForLesson(newLesson),
-                            }));
-                          }}
-                          className="text-[11px] font-bold px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 max-w-[260px]"
-                        >
-                          {KNTT_PARTS.map(part => (
-                            <optgroup key={part.id} label={part.title}>
-                              {part.lessons.map(l => (
-                                <option key={l} value={l}>{l}</option>
-                              ))}
-                            </optgroup>
-                          ))}
-                        </select>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removePreviewQuestion(q.id)}
-                        title="Xóa câu này khỏi danh sách tải lên"
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-
-                    <p className="text-sm font-bold text-slate-800 whitespace-pre-wrap">{q.text}</p>
-
-                    {q.imageUrl && (
-                      <img src={q.imageUrl} alt="Hình minh họa" className="max-h-48 rounded-xl border border-slate-200 bg-white" />
-                    )}
-
-                    {q.context && (
-                      <div className="p-3 rounded-xl bg-white border border-indigo-100 text-xs">
-                        {q.context.includes('|') ? (
-                          <DataTableChart content={q.context} />
-                        ) : (
-                          <p className="text-slate-600 whitespace-pre-wrap">{q.context}</p>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Editable Answers by Format */}
-                    {q.type === 'multiple_choice' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {q.options.map((opt, oIdx) => {
-                          const isCorrect = q.correctAnswerIndex === oIdx;
-                          return (
-                            <button
-                              key={oIdx}
-                              type="button"
-                              onClick={() => updatePreviewQuestion(q.id, item => ({ ...item, correctAnswerIndex: oIdx } as Question))}
-                              className={cn(
-                                'text-left p-2.5 rounded-xl border text-xs flex items-start gap-2 transition-all',
-                                isCorrect
-                                  ? 'border-emerald-500 bg-emerald-50 text-emerald-900 font-bold'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'
-                              )}
-                            >
-                              <span className={cn(
-                                'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0',
-                                isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
-                              )}>
-                                {String.fromCharCode(65 + oIdx)}
-                              </span>
-                              <span className="flex-1">{opt}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {q.type === 'true_false' && (
-                      <div className="space-y-1.5">
-                        {q.statements.map((stmt, sIdx) => (
-                          <div key={stmt.id} className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-white border border-slate-200 text-xs">
-                            <span className="text-slate-700 flex-1">{stmt.text}</span>
-                            <div className="flex gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => updatePreviewQuestion(q.id, item => {
-                                  if (item.type !== 'true_false') return item;
-                                  const next = [...item.statements];
-                                  next[sIdx] = { ...next[sIdx], isTrue: true };
-                                  return { ...item, statements: next };
-                                })}
-                                className={cn(
-                                  'px-2.5 py-1 rounded-lg font-black text-[11px]',
-                                  stmt.isTrue ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'
-                                )}
-                              >
-                                Đúng
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => updatePreviewQuestion(q.id, item => {
-                                  if (item.type !== 'true_false') return item;
-                                  const next = [...item.statements];
-                                  next[sIdx] = { ...next[sIdx], isTrue: false };
-                                  return { ...item, statements: next };
-                                })}
-                                className={cn(
-                                  'px-2.5 py-1 rounded-lg font-black text-[11px]',
-                                  !stmt.isTrue ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-500'
-                                )}
-                              >
-                                Sai
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {q.type === 'short_answer' && (
-                      <div className="flex flex-wrap items-center gap-2 bg-white p-2.5 rounded-xl border border-slate-200">
-                        <span className="text-xs font-bold text-slate-500">Đáp số đúng:</span>
-                        <input
-                          type="text"
-                          value={String(q.correctAnswer ?? '')}
-                          onChange={e => updatePreviewQuestion(q.id, item => ({ ...item, correctAnswer: e.target.value } as Question))}
-                          placeholder="VD: 15,5"
-                          className={cn(
-                            'px-2.5 py-1 rounded-lg border text-xs font-black w-28 outline-none',
-                            String(q.correctAnswer ?? '').trim()
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                              : 'border-rose-300 bg-rose-50 text-rose-700'
+                {filteredPreview.map((q, idx) => {
+                  const isSuspect = Boolean(q.needsAnswerReview || previewHealth.suspectQuestionIds.has(q.id));
+                  return (
+                    <div
+                      key={q.id}
+                      className={cn(
+                        'p-4 rounded-2xl border space-y-3',
+                        isSuspect ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200 bg-slate-50/40'
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="w-7 h-7 rounded-lg bg-slate-800 text-white text-xs font-black flex items-center justify-center">
+                            {idx + 1}
+                          </span>
+                          <span className={cn(
+                            'text-[10px] font-black uppercase px-2 py-0.5 rounded-md',
+                            q.type === 'multiple_choice'
+                              ? 'bg-sky-100 text-sky-700'
+                              : q.type === 'true_false'
+                                ? 'bg-teal-100 text-teal-700'
+                                : 'bg-amber-100 text-amber-700'
+                          )}>
+                            {FORMAT_LABELS[q.type]}
+                          </span>
+                          {isSuspect && (
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-rose-100 text-rose-700">
+                              ⚠️ Chưa xác nhận đáp án
+                            </span>
                           )}
-                        />
-                        <span className="text-xs font-bold text-slate-500">Đơn vị:</span>
-                        <input
-                          type="text"
-                          value={q.unit || ''}
-                          onChange={e => updatePreviewQuestion(q.id, item => ({ ...item, unit: e.target.value || undefined } as Question))}
-                          placeholder="VD: %, giờ, °C"
-                          className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold w-32 outline-none"
-                        />
+                          <select
+                            value={q.lesson || ''}
+                            onChange={e => {
+                              const newLesson = e.target.value;
+                              updatePreviewQuestion(q.id, item => ({
+                                ...item,
+                                lesson: newLesson,
+                                topic: getTopicForLesson(newLesson),
+                              }));
+                            }}
+                            className="text-[11px] font-bold px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 max-w-[260px]"
+                          >
+                            {KNTT_PARTS.map(part => (
+                              <optgroup key={part.id} label={part.title}>
+                                {part.lessons.map(l => (
+                                  <option key={l} value={l}>{l}</option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removePreviewQuestion(q.id)}
+                          title="Xóa câu này khỏi danh sách tải lên"
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"
+                        >
+                          <Trash2 size={15} />
+                        </button>
                       </div>
-                    )}
 
-                    {q.explanation && (
-                      <div className="text-[11px] text-slate-500 bg-white px-3 py-2 rounded-xl border border-slate-100">
-                        <strong className="text-slate-700">Lời giải:</strong> {q.explanation}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                      <p className="text-sm font-bold text-slate-800 whitespace-pre-wrap">{q.text}</p>
+
+                      {q.imageUrl && (
+                        <img src={q.imageUrl} alt="Hình minh họa" className="max-h-48 rounded-xl border border-slate-200 bg-white" />
+                      )}
+
+                      {q.context && (
+                        <div className="p-3 rounded-xl bg-white border border-indigo-100 text-xs">
+                          {q.context.includes('|') ? (
+                            <DataTableChart content={q.context} />
+                          ) : (
+                            <p className="text-slate-600 whitespace-pre-wrap">{q.context}</p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Editable Answers by Format */}
+                      {q.type === 'multiple_choice' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {q.options.map((opt, oIdx) => {
+                            const isCorrect = q.correctAnswerIndex === oIdx;
+                            return (
+                              <button
+                                key={oIdx}
+                                type="button"
+                                onClick={() => updatePreviewQuestion(q.id, item => ({ ...item, correctAnswerIndex: oIdx, needsAnswerReview: false } as Question))}
+                                className={cn(
+                                  'text-left p-2.5 rounded-xl border text-xs flex items-start gap-2 transition-all',
+                                  isCorrect
+                                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 font-bold'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'
+                                )}
+                              >
+                                <span className={cn(
+                                  'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0',
+                                  isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                                )}>
+                                  {String.fromCharCode(65 + oIdx)}
+                                </span>
+                                <span className="flex-1">{opt}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {q.type === 'true_false' && (
+                        <div className="space-y-1.5">
+                          {q.statements.map((stmt, sIdx) => (
+                            <div key={stmt.id} className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-white border border-slate-200 text-xs">
+                              <span className="text-slate-700 flex-1">{stmt.text}</span>
+                              <div className="flex gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => updatePreviewQuestion(q.id, item => {
+                                    if (item.type !== 'true_false') return item;
+                                    const next = [...item.statements];
+                                    next[sIdx] = { ...next[sIdx], isTrue: true };
+                                    return { ...item, statements: next, needsAnswerReview: false };
+                                  })}
+                                  className={cn(
+                                    'px-2.5 py-1 rounded-lg font-black text-[11px]',
+                                    stmt.isTrue ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'
+                                  )}
+                                >
+                                  Đúng
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => updatePreviewQuestion(q.id, item => {
+                                    if (item.type !== 'true_false') return item;
+                                    const next = [...item.statements];
+                                    next[sIdx] = { ...next[sIdx], isTrue: false };
+                                    return { ...item, statements: next, needsAnswerReview: false };
+                                  })}
+                                  className={cn(
+                                    'px-2.5 py-1 rounded-lg font-black text-[11px]',
+                                    !stmt.isTrue ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-500'
+                                  )}
+                                >
+                                  Sai
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {q.type === 'short_answer' && (
+                        <div className="flex flex-wrap items-center gap-2 bg-white p-2.5 rounded-xl border border-slate-200">
+                          <span className="text-xs font-bold text-slate-500">Đáp số đúng:</span>
+                          <input
+                            type="text"
+                            value={String(q.correctAnswer ?? '')}
+                            onChange={e => updatePreviewQuestion(q.id, item => ({
+                              ...item,
+                              correctAnswer: e.target.value,
+                              needsAnswerReview: !e.target.value.trim(),
+                            } as Question))}
+                            placeholder="VD: 15,5"
+                            className={cn(
+                              'px-2.5 py-1 rounded-lg border text-xs font-black w-28 outline-none',
+                              String(q.correctAnswer ?? '').trim()
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                : 'border-rose-300 bg-rose-50 text-rose-700'
+                            )}
+                          />
+                          <span className="text-xs font-bold text-slate-500">Đơn vị:</span>
+                          <input
+                            type="text"
+                            value={q.unit || ''}
+                            onChange={e => updatePreviewQuestion(q.id, item => ({ ...item, unit: e.target.value || undefined } as Question))}
+                            placeholder="VD: %, giờ, °C"
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold w-32 outline-none"
+                          />
+                        </div>
+                      )}
+
+                      {q.explanation && (
+                        <div className="text-[11px] text-slate-500 bg-white px-3 py-2 rounded-xl border border-slate-100">
+                          <strong className="text-slate-700">Lời giải:</strong> {q.explanation}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* ═══════════════════ SUB-TAB 2: MANAGE ═══════════════════ */}
+      {/* ═══════════════════ SUB-TAB 2: MANAGE & REVIEW ═══════════════════ */}
       {subTab === 'manage' && (
         <div className="space-y-6">
+          {parseError && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                <span>{parseError}</span>
+              </div>
+              <button type="button" onClick={() => setParseError('')} className="p-0.5"><X size={14} /></button>
+            </div>
+          )}
+
           {/* Uploaded Batches */}
-          <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6">
-            <h3 className="text-base font-black text-slate-900 mb-3 flex items-center gap-2">
-              <BookOpen size={18} className="text-emerald-600" />
-              Các file câu hỏi Giáo viên đã tải lên ({batches.length} đợt)
-            </h3>
+          <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <BookOpen size={18} className="text-emerald-600" />
+                Các file câu hỏi Giáo viên đã tải lên ({batches.length} đợt)
+              </h3>
+              {draftBatchesCount > 0 && (
+                <span className="text-xs font-bold px-3 py-1 rounded-xl bg-amber-50 text-amber-800 border border-amber-200">
+                  🔒 {draftBatchesCount} đợt đang ở Bản nháp (học sinh chưa thấy)
+                </span>
+              )}
+            </div>
+
             {batches.length === 0 ? (
               <div className="text-center py-8 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                 <p className="text-sm text-slate-500 font-medium">
@@ -964,62 +1338,259 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                 {batches.map(batch => {
+                  const status = resolveBatchStatus(batch);
+                  const isDraft = status === 'draft';
+                  const health = batchHealthMap.get(batch.id);
                   const bMc = batch.questions.filter(q => q.type === 'multiple_choice').length;
                   const bTf = batch.questions.filter(q => q.type === 'true_false').length;
                   const bSa = batch.questions.filter(q => q.type === 'short_answer').length;
+                  const isAiSolving = aiSolvingBatchId === batch.id;
+
                   return (
-                    <div key={batch.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="font-bold text-sm text-slate-900 truncate">{batch.title}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                          {batch.lessonScope} • {new Date(batch.createdAt).toLocaleString('vi-VN')}
+                    <div
+                      key={batch.id}
+                      className={cn(
+                        'p-4 rounded-2xl border space-y-3 transition-all',
+                        isDraft
+                          ? 'border-amber-300 bg-amber-50/40'
+                          : 'border-emerald-200 bg-emerald-50/20'
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                            {isDraft ? (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-amber-200 text-amber-900 flex items-center gap-1">
+                                <EyeOff size={11} /> Bản nháp (Ẩn với HS)
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-600 text-white flex items-center gap-1">
+                                <Eye size={11} /> Đã phát hành
+                              </span>
+                            )}
+                            {health?.hasCriticalIssues && (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-rose-100 text-rose-700">
+                                ⚠️ Cần chỉnh đáp án
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-black text-sm text-slate-900 truncate">{batch.title}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                            {batch.lessonScope} • {new Date(batch.createdAt).toLocaleString('vi-VN')}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 mt-2">
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded bg-slate-800 text-white">
+                              {batch.questions.length} câu
+                            </span>
+                            {bMc > 0 && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-700">TN: {bMc}</span>}
+                            {bTf > 0 && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-100 text-teal-700">Đ/S: {bTf}</span>}
+                            {bSa > 0 && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">TLN: {bSa}</span>}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap gap-1.5 mt-2">
-                          <span className="text-[10px] font-black px-2 py-0.5 rounded bg-slate-800 text-white">
-                            {batch.questions.length} câu
-                          </span>
-                          {bMc > 0 && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-700">TN: {bMc}</span>}
-                          {bTf > 0 && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-100 text-teal-700">Đ/S: {bTf}</span>}
-                          {bSa > 0 && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">TLN: {bSa}</span>}
-                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm(`Xóa toàn bộ ${batch.questions.length} câu của "${batch.title}" khỏi ngân hàng?`)) {
+                              if (manageBatchId === batch.id) setManageBatchId('all');
+                              questionBankService.deleteBatch(batch.id);
+                            }
+                          }}
+                          title="Xóa đợt tải lên này"
+                          className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors shrink-0"
+                        >
+                          <Trash2 size={16} />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (window.confirm(`Xóa toàn bộ ${batch.questions.length} câu của "${batch.title}" khỏi ngân hàng?`)) {
-                            questionBankService.deleteBatch(batch.id);
-                          }
-                        }}
-                        title="Xóa đợt tải lên này"
-                        className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors shrink-0"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+
+                      {health?.hasCriticalIssues && (
+                        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700 space-y-0.5">
+                          {health.issues.map((iss, idx) => (
+                            <div key={idx} className="font-semibold">• {iss}</div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Batch Action Buttons */}
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBatchStatus(batch.id)}
+                          className={cn(
+                            'px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 transition-all',
+                            isDraft
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                              : 'bg-amber-100 hover:bg-amber-200 text-amber-900'
+                          )}
+                        >
+                          {isDraft ? <><Eye size={12} /> Phát hành cho HS</> : <><EyeOff size={12} /> Ẩn về Bản nháp</>}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManageBatchId(batch.id);
+                            setManageSource('custom');
+                            setManageLesson('all');
+                            setManageFormat('all');
+                            setManagePage(1);
+                            manageSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center gap-1"
+                        >
+                          <Edit3 size={12} /> Sửa từng câu
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportKeyBatchId(prev => prev === batch.id ? null : batch.id);
+                            setImportKeyText('');
+                            setImportKeyFile(null);
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 flex items-center gap-1"
+                        >
+                          <ClipboardPaste size={12} /> Nạp / Dán đáp án
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(aiSolvingBatchId)}
+                          onClick={() => handleAiSolveBatch(batch.id)}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white hover:bg-purple-50 text-purple-700 border border-purple-200 flex items-center gap-1 disabled:opacity-45"
+                        >
+                          {isAiSolving ? (
+                            <><Loader2 size={12} className="animate-spin" /> {aiSolveStatus || 'AI đang giải...'}</>
+                          ) : (
+                            <><Sparkles size={12} /> AI gợi ý 20 câu</>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
               </div>
             )}
+
+            {/* Retroactive Answer-Key Import Panel */}
+            {importKeyBatchId && (() => {
+              const targetBatch = batches.find(b => b.id === importKeyBatchId);
+              if (!targetBatch) return null;
+              return (
+                <div className="p-5 rounded-2xl bg-sky-50/70 border-2 border-sky-300 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-sm font-black text-sky-900 flex items-center gap-2">
+                      <FileCheck2 size={18} className="text-sky-600" />
+                      Nạp bổ sung Đáp án cho bộ: "{targetBatch.title}"
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setImportKeyBatchId(null); setImportKeyText(''); setImportKeyFile(null); }}
+                      className="p-1 text-slate-500 hover:text-slate-800"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="bg-white p-3.5 rounded-xl border border-sky-200 space-y-2">
+                      <label className="block text-xs font-black text-slate-700">
+                        Cách 1: Chọn File đáp án (.docx, .pdf hoặc .txt)
+                      </label>
+                      <input
+                        type="file"
+                        accept=".docx,.pdf,.txt,.md"
+                        onChange={e => setImportKeyFile(e.target.files?.[0] || null)}
+                        className="text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-sky-100 file:text-sky-700 file:font-bold"
+                      />
+                      {importKeyFile && (
+                        <div className="text-xs font-bold text-emerald-700">✓ Đã chọn: {importKeyFile.name}</div>
+                      )}
+                    </div>
+
+                    <div className="bg-white p-3.5 rounded-xl border border-sky-200 space-y-1.5">
+                      <label className="block text-xs font-black text-slate-700">
+                        Cách 2: Dán bảng đáp án trực tiếp
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={importKeyText}
+                        onChange={e => setImportKeyText(e.target.value)}
+                        placeholder={'VD: 1.B 2.C 3.A 4.D 5.B ...\nhoặc: Câu 1: a-Đ, b-S, c-Đ, d-S\nhoặc: Câu 1: 15,5 %'}
+                        className="w-full p-2.5 rounded-lg border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setImportKeyBatchId(null); setImportKeyText(''); setImportKeyFile(null); }}
+                      className="px-4 py-2 rounded-xl bg-white text-slate-600 text-xs font-bold border border-slate-200"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isApplyingKey || (!importKeyFile && !importKeyText.trim())}
+                      onClick={handleApplyAnswerKeyToBatch}
+                      className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-45"
+                    >
+                      {isApplyingKey ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                      Áp dụng đáp án & Lưu
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
-          {/* Filter & Browse All Questions */}
-          <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
+          {/* Filter & Inline Edit All Questions */}
+          <div ref={manageSectionRef} className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                 <Filter size={17} className="text-indigo-600" />
-                Tra cứu Ngân hàng câu hỏi ({managedQuestions.length} câu khớp bộ lọc)
+                Tra cứu & Sửa trực tiếp Ngân hàng câu hỏi ({managedQuestions.length} câu khớp bộ lọc)
               </h3>
+              <label className="flex items-center gap-2 text-xs font-bold text-rose-700 bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={manageOnlySuspect}
+                  onChange={e => { setManageOnlySuspect(e.target.checked); setManagePage(1); }}
+                  className="rounded text-rose-600"
+                />
+                Chỉ hiện câu thiếu / nghi sai đáp án ({allSuspectQuestionIds.size})
+              </label>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <select
+                value={manageBatchId}
+                onChange={e => {
+                  const val = e.target.value;
+                  setManageBatchId(val);
+                  if (val !== 'all') setManageSource('custom');
+                  setManagePage(1);
+                }}
+                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 outline-none"
+              >
+                <option value="all">Tất cả đợt tải lên ({batches.length})</option>
+                {batches.map(b => (
+                  <option key={b.id} value={b.id}>
+                    {resolveBatchStatus(b) === 'draft' ? '🔒 [Nháp] ' : '✅ '}
+                    {b.title} ({b.questions.length} câu)
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={manageLesson}
                 onChange={e => { setManageLesson(e.target.value); setManagePage(1); }}
-                className="md:col-span-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 outline-none"
+                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 outline-none"
               >
-                <option value="all">Tất cả bài học ({allQuestions.length} câu)</option>
+                <option value="all">Tất cả bài học ({allTeacherQuestions.length} câu)</option>
                 {KNTT_PARTS.map(part => (
                   <optgroup key={part.id} label={part.title}>
                     {part.lessons.map(l => (
@@ -1044,14 +1615,45 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
 
               <select
                 value={manageSource}
-                onChange={e => { setManageSource(e.target.value as any); setManagePage(1); }}
+                onChange={e => {
+                  setManageSource(e.target.value as any);
+                  if (e.target.value === 'default') setManageBatchId('all');
+                  setManagePage(1);
+                }}
                 className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 outline-none"
               >
-                <option value="all">Mọi nguồn ({allQuestions.length})</option>
+                <option value="all">Mọi nguồn ({allTeacherQuestions.length})</option>
                 <option value="custom">GV tải lên ({customQuestions.length})</option>
                 <option value="default">Mặc định App ({defaultCount})</option>
               </select>
             </div>
+
+            {/* Bulk lesson reassign bar when filtering a specific uploaded batch */}
+            {manageBatchId !== 'all' && managedQuestions.length > 0 && (
+              <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs font-bold text-indigo-900">
+                  Chuyển nhanh bài học cho toàn bộ {managedQuestions.length} câu đang lọc:
+                </span>
+                <select
+                  defaultValue=""
+                  onChange={e => {
+                    const val = e.target.value;
+                    e.target.value = '';
+                    if (val) handleBulkReassignFilteredLesson(val);
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-slate-800 outline-none"
+                >
+                  <option value="">-- Chọn bài học mới để gán hàng loạt --</option>
+                  {KNTT_PARTS.map(part => (
+                    <optgroup key={part.id} label={part.title}>
+                      {part.lessons.map(l => (
+                        <option key={l} value={l}>{l}</option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="relative">
               <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -1064,13 +1666,26 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
               />
             </div>
 
-            {/* Question list */}
-            <div className="space-y-2.5">
+            {/* Question list with direct inline editing for teacher-uploaded questions */}
+            <div className="space-y-3">
               {pagedQuestions.map((q, idx) => {
                 const batchId = customQuestionBatchMap.get(q.id);
+                const parentBatch = batchId ? batches.find(b => b.id === batchId) : undefined;
+                const isDraftQ = parentBatch ? resolveBatchStatus(parentBatch) === 'draft' : false;
+                const isSuspect = Boolean(q.needsAnswerReview || allSuspectQuestionIds.has(q.id));
                 const globalIndex = (managePage - 1) * PAGE_SIZE + idx + 1;
+                const saDraft = saDrafts[q.id];
+
                 return (
-                  <div key={`${q.id}_${globalIndex}`} className="p-4 rounded-2xl border border-slate-100 bg-slate-50/50 space-y-2">
+                  <div
+                    key={`${q.id}_${globalIndex}`}
+                    className={cn(
+                      'p-4 rounded-2xl border space-y-2.5',
+                      isSuspect && batchId
+                        ? 'border-amber-300 bg-amber-50/40'
+                        : 'border-slate-100 bg-slate-50/50'
+                    )}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[11px] font-black px-2 py-0.5 rounded bg-slate-800 text-white">#{globalIndex}</span>
@@ -1084,60 +1699,281 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                         )}>
                           {FORMAT_LABELS[q.type]}
                         </span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
-                          {q.lesson}
-                        </span>
+
                         {batchId ? (
-                          <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                            GV tải lên
+                          <select
+                            value={q.lesson || ''}
+                            onChange={e => {
+                              const newLesson = e.target.value;
+                              handleInlineUpdateManagedQuestion(batchId, q, {
+                                lesson: newLesson,
+                                topic: getTopicForLesson(newLesson),
+                              });
+                            }}
+                            className="text-[11px] font-bold px-2 py-0.5 rounded-lg border border-indigo-200 bg-white text-indigo-800 max-w-[260px]"
+                          >
+                            {KNTT_PARTS.map(part => (
+                              <optgroup key={part.id} label={part.title}>
+                                {part.lessons.map(l => (
+                                  <option key={l} value={l}>{l}</option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                            {q.lesson}
+                          </span>
+                        )}
+
+                        {batchId ? (
+                          <span className={cn(
+                            'text-[10px] font-black px-2 py-0.5 rounded',
+                            isDraftQ ? 'bg-amber-200 text-amber-900' : 'bg-emerald-100 text-emerald-700'
+                          )}>
+                            {isDraftQ ? '🔒 Bản nháp' : 'GV tải lên'}
                           </span>
                         ) : (
                           <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-600">
                             Mặc định
                           </span>
                         )}
+
+                        {isSuspect && batchId && (
+                          <span className="text-[10px] font-black px-2 py-0.5 rounded bg-rose-100 text-rose-700">
+                            ⚠️ Chưa duyệt đáp án
+                          </span>
+                        )}
                       </div>
 
                       {batchId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (window.confirm('Xóa câu hỏi này khỏi ngân hàng?')) {
-                              questionBankService.deleteQuestion(batchId, q.id);
-                            }
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"
-                          title="Xóa câu hỏi"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {isSuspect && (
+                            <button
+                              type="button"
+                              onClick={() => handleInlineUpdateManagedQuestion(batchId, q, { needsAnswerReview: false })}
+                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black flex items-center gap-1"
+                              title="Xác nhận đáp án câu này đã đúng"
+                            >
+                              <Check size={11} /> Đã duyệt
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingExpId(editingExpId === q.id ? null : q.id);
+                              setEditingExpDraft(q.explanation || '');
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50"
+                            title="Sửa lời giải"
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm('Xóa câu hỏi này khỏi ngân hàng?')) {
+                                questionBankService.deleteQuestion(batchId, q.id);
+                              }
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"
+                            title="Xóa câu hỏi"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       )}
                     </div>
 
                     <p className="text-sm font-semibold text-slate-800 whitespace-pre-wrap">{q.text}</p>
 
+                    {q.imageUrl && (
+                      <img src={q.imageUrl} alt="Hình minh họa" className="max-h-44 rounded-xl border border-slate-200 bg-white" />
+                    )}
+
+                    {/* Inline editable answers for teacher-uploaded questions; read-only for default questions */}
                     {q.type === 'multiple_choice' && (
-                      <div className="text-xs text-emerald-700 font-bold">
-                        ✓ Đáp án đúng: {String.fromCharCode(65 + q.correctAnswerIndex)}. {q.options[q.correctAnswerIndex]}
-                      </div>
+                      batchId ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {q.options.map((opt, oIdx) => {
+                            const isCorrect = q.correctAnswerIndex === oIdx;
+                            return (
+                              <button
+                                key={oIdx}
+                                type="button"
+                                onClick={() => handleInlineUpdateManagedQuestion(batchId, q, { correctAnswerIndex: oIdx } as Partial<Question>)}
+                                className={cn(
+                                  'text-left p-2 rounded-xl border text-xs flex items-start gap-2 transition-all',
+                                  isCorrect
+                                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 font-bold'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'
+                                )}
+                              >
+                                <span className={cn(
+                                  'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0',
+                                  isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                                )}>
+                                  {String.fromCharCode(65 + oIdx)}
+                                </span>
+                                <span className="flex-1">{opt}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-emerald-700 font-bold">
+                          ✓ Đáp án đúng: {String.fromCharCode(65 + q.correctAnswerIndex)}. {q.options[q.correctAnswerIndex]}
+                        </div>
+                      )
                     )}
+
                     {q.type === 'true_false' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-xs">
-                        {q.statements.map(s => (
-                          <div key={s.id} className="flex items-start gap-1.5 text-slate-600">
-                            <span className={cn('font-black shrink-0', s.isTrue ? 'text-emerald-600' : 'text-rose-600')}>
-                              [{s.isTrue ? 'Đ' : 'S'}]
-                            </span>
-                            <span className="line-clamp-2">{s.text}</span>
-                          </div>
-                        ))}
-                      </div>
+                      batchId ? (
+                        <div className="space-y-1.5">
+                          {q.statements.map((s, sIdx) => (
+                            <div key={s.id} className="flex items-center justify-between gap-3 p-2 rounded-xl bg-white border border-slate-200 text-xs">
+                              <span className="text-slate-700 flex-1">{s.text}</span>
+                              <div className="flex gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = [...q.statements];
+                                    next[sIdx] = { ...next[sIdx], isTrue: true };
+                                    handleInlineUpdateManagedQuestion(batchId, q, { statements: next } as Partial<Question>);
+                                  }}
+                                  className={cn(
+                                    'px-2.5 py-1 rounded-lg font-black text-[11px]',
+                                    s.isTrue ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'
+                                  )}
+                                >
+                                  Đúng
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = [...q.statements];
+                                    next[sIdx] = { ...next[sIdx], isTrue: false };
+                                    handleInlineUpdateManagedQuestion(batchId, q, { statements: next } as Partial<Question>);
+                                  }}
+                                  className={cn(
+                                    'px-2.5 py-1 rounded-lg font-black text-[11px]',
+                                    !s.isTrue ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-500'
+                                  )}
+                                >
+                                  Sai
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-xs">
+                          {q.statements.map(s => (
+                            <div key={s.id} className="flex items-start gap-1.5 text-slate-600">
+                              <span className={cn('font-black shrink-0', s.isTrue ? 'text-emerald-600' : 'text-rose-600')}>
+                                [{s.isTrue ? 'Đ' : 'S'}]
+                              </span>
+                              <span className="line-clamp-2">{s.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )
                     )}
+
                     {q.type === 'short_answer' && (
-                      <div className="text-xs text-emerald-700 font-bold">
-                        ✓ Đáp số: {q.correctAnswer} {q.unit || ''}
-                      </div>
+                      batchId ? (
+                        <div className="flex flex-wrap items-center gap-2 bg-white p-2.5 rounded-xl border border-slate-200">
+                          <span className="text-xs font-bold text-slate-500">Đáp số đúng:</span>
+                          <input
+                            type="text"
+                            value={saDraft ? saDraft.val : String(q.correctAnswer ?? '')}
+                            onChange={e => setSaDrafts(prev => ({
+                              ...prev,
+                              [q.id]: { val: e.target.value, unit: prev[q.id]?.unit ?? (q.unit || '') },
+                            }))}
+                            placeholder="Nhập đáp số..."
+                            className={cn(
+                              'px-2.5 py-1 rounded-lg border text-xs font-black w-28 outline-none',
+                              (saDraft ? saDraft.val : String(q.correctAnswer ?? '')).trim()
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                : 'border-rose-300 bg-rose-50 text-rose-700'
+                            )}
+                          />
+                          <span className="text-xs font-bold text-slate-500">Đơn vị:</span>
+                          <input
+                            type="text"
+                            value={saDraft ? saDraft.unit : (q.unit || '')}
+                            onChange={e => setSaDrafts(prev => ({
+                              ...prev,
+                              [q.id]: { val: prev[q.id]?.val ?? String(q.correctAnswer ?? ''), unit: e.target.value },
+                            }))}
+                            placeholder="VD: %, giờ, °C"
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold w-28 outline-none"
+                          />
+                          {saDraft && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await handleInlineUpdateManagedQuestion(batchId, q, {
+                                  correctAnswer: saDraft.val.trim(),
+                                  unit: saDraft.unit.trim() || undefined,
+                                } as Partial<Question>);
+                                setSaDrafts(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[q.id];
+                                  return copy;
+                                });
+                              }}
+                              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                            >
+                              Lưu đáp số
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-emerald-700 font-bold">
+                          ✓ Đáp số: {q.correctAnswer} {q.unit || ''}
+                        </div>
+                      )
                     )}
+
+                    {/* Inline explanation editor */}
+                    {editingExpId === q.id && batchId ? (
+                      <div className="space-y-2 bg-white p-3 rounded-xl border border-indigo-200">
+                        <textarea
+                          rows={2}
+                          value={editingExpDraft}
+                          onChange={e => setEditingExpDraft(e.target.value)}
+                          placeholder="Nhập lời giải chi tiết cho học sinh..."
+                          className="w-full p-2 rounded-lg border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingExpId(null)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await handleInlineUpdateManagedQuestion(batchId, q, {
+                                explanation: editingExpDraft.trim() || undefined,
+                              });
+                              setEditingExpId(null);
+                            }}
+                            className="px-3 py-1 rounded-lg bg-indigo-600 text-white text-xs font-black"
+                          >
+                            Lưu lời giải
+                          </button>
+                        </div>
+                      </div>
+                    ) : q.explanation ? (
+                      <div className="text-[11px] text-slate-500 bg-white px-3 py-2 rounded-xl border border-slate-100">
+                        <strong className="text-slate-700">Lời giải:</strong> {q.explanation}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}

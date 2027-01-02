@@ -69,19 +69,40 @@ function normalizeVietnamese(str: string): string {
 }
 
 /**
+ * Chuẩn hóa văn bản trích xuất từ PDF khi bị chèn khoảng trắng lỗi giữa các âm tiết/dấu tiếng Việt
+ * (ví dụ: "B À I 2 4", "trữ lượ ng", "Đồ ng b ằ ng")
+ */
+export function normalizeBrokenPdfText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\r/g, '')
+    // Nối ký tự tách rời ở chữ "B À I" / "C Â U" / "P H Ầ N"
+    .replace(/\bB\s*À\s*I\s+(\d)\s+(\d)\b/gi, 'BÀI $1$2')
+    .replace(/\bB\s*À\s*I\s+(\d)\b/gi, 'BÀI $1')
+    .replace(/\bC\s*Â\s*U\s+(\d)\s+(\d)\b/gi, 'Câu $1$2')
+    .replace(/\bC\s*Â\s*U\s+(\d)\b/gi, 'Câu $1')
+    .replace(/\bP\s*H\s*Ầ\s*N\s+([IVX1-3]+)\b/gi, 'PHẦN $1')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
+/**
  * Nhận diện tiêu đề bài học từ 1 dòng văn bản (vd: "BÀI 1. VỊ TRÍ ĐỊA LÍ...", "Bài 7: Dân số", "THIÊN TAI VÀ CÁC BIỆN PHÁP PHÒNG TRÁNH")
  */
 export function matchLessonHeading(line: string): string | null {
-  const trimmed = line.trim();
+  const trimmed = normalizeBrokenPdfText(line).trim();
   if (!trimmed || trimmed.length > 160) return null;
+
+  // Bỏ qua dòng câu hỏi hoặc phương án trắc nghiệm / mệnh đề
+  if (/^(?:câu\s+\d+|[A-D]\s*[.)]|[a-d]\s*[.)])/i.test(trimmed)) return null;
+  if (trimmed.endsWith('?')) return null;
 
   // Bỏ qua dòng liệt kê nhiều bài cùng lúc (vd: "BÀI 1, BÀI 2, BÀI 3, BÀI 5 VÀ THIÊN TAI")
   if (/bài\s+\d+\s*,\s*bài\s+\d+/i.test(trimmed)) return null;
 
-  // Khớp theo số bài: "BÀI 12. ..." hoặc "Bài 12: ..." hoặc "Bài 12 - ..."
-  const numMatch = trimmed.match(/^(?:chương\s+\d+\s*[-:.]?\s*)?bài\s+(\d{1,2})\s*(?:[.:–—-]|$)/i);
+  // Khớp theo số bài: "BÀI 12. ..." hoặc "Bài 12: ..." hoặc "Bài 12 - ..." (kể cả số bị tách khoảng trắng "Bài 2 4")
+  const numMatch = trimmed.match(/^(?:(?:chương|chủ\s*đề|chuyên\s*đề)\s+\d*\s*[-:.]?\s*)?bài\s+(\d)\s*(\d)?\s*(?:[.:–—-]|$)/i);
   if (numMatch) {
-    const num = parseInt(numMatch[1], 10);
+    const num = parseInt(`${numMatch[1]}${numMatch[2] || ''}`, 10);
     const exact = KNTT_LESSONS.find(l => l.startsWith(`Bài ${num}:`));
     if (exact) return exact;
   }
@@ -95,8 +116,45 @@ export function matchLessonHeading(line: string): string | null {
     return 'Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường';
   }
 
-  // Khớp Đông Nam Á (Địa lí 11)
-  if (/^(?:chuyen de\s*|khu vuc\s*)?dong nam a\b/.test(norm)) {
+  // Khớp tiêu đề chuyên đề / vùng kinh tế đứng độc lập (không có chữ "Bài N", hay gặp ở tài liệu ôn tập PDF)
+  const isShortHeading = trimmed.length <= 115 && !trimmed.endsWith('.');
+  if (isShortHeading) {
+    const headingPatterns: Array<[RegExp, string]> = [
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?vi tri dia li va pham vi lanh tho\b/, 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?thien nhien nhiet doi am gio mua\b/, 'Bài 2: Thiên nhiên nhiệt đới ẩm gió mùa'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?su phan hoa da dang cua thien nhien\b/, 'Bài 3: Sự phân hoá đa dạng của thiên nhiên'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?van de su dung hop li tai nguyen thien nhien\b/, 'Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?dan so viet nam\b/, 'Bài 7: Dân số Việt Nam'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?lao dong va viec lam\b/, 'Bài 8: Lao động và việc làm'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?do thi hoa\b/, 'Bài 9: Đô thị hoá'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?chuyen dich co cau kinh te\b/, 'Bài 11: Chuyển dịch cơ cấu kinh tế'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:van de phat trien )?nganh nong nghiep\b/, 'Bài 12: Vấn đề phát triển ngành nông nghiệp'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:van de phat trien )?(?:nganh )?lam nghiep va thuy san\b/, 'Bài 13: Vấn đề phát triển ngành lâm nghiệp và thuỷ sản'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?to chuc lanh tho nong nghiep\b/, 'Bài 14: Tổ chức lãnh thổ nông nghiệp'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?chuyen dich co cau nganh cong nghiep\b/, 'Bài 16: Chuyển dịch cơ cấu ngành công nghiệp'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?mot so nganh cong nghiep\b/, 'Bài 17: Một số ngành công nghiệp'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:mot so hinh thuc )?to chuc lanh tho cong nghiep\b/, 'Bài 18: Một số hình thức tổ chức lãnh thổ công nghiệp'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:giao thong van tai|nganh giao thong van tai)\b/, 'Bài 21: Giao thông vận tải và bưu chính viễn thông'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?thuong mai va du lich\b/, 'Bài 22: Thương mại và du lịch'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:khai thac the manh o )?trung du va mien nui (?:bac bo|phia bac)\b/, 'Bài 24: Khai thác thế mạnh ở Trung du và miền núi Bắc Bộ'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:phat trien kinh te xa hoi o )?dong bang song hong\b/, 'Bài 25: Phát triển kinh tế - xã hội ở Đồng bằng sông Hồng'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:phat trien kinh te xa hoi o )?bac trung bo\b/, 'Bài 27: Phát triển kinh tế - xã hội ở Bắc Trung Bộ'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:phat trien kinh te xa hoi o )?(?:duyen hai nam trung bo|nam trung bo|tay nguyen)\b/, 'Bài 28: Phát triển kinh tế - xã hội ở Duyên hải Nam Trung Bộ và Tây Nguyên (Nam Trung Bộ)'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:phat trien kinh te xa hoi o )?dong nam bo\b/, 'Bài 30: Phát triển kinh tế - xã hội ở Đông Nam Bộ'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*|vung\s*)?(?:su dung hop li tu nhien.*)?dong bang song cuu long\b/, 'Bài 31: Sử dụng hợp lí tự nhiên để phát triển kinh tế ở Đồng bằng sông Cửu Long'],
+      [/^(?:chu de\s*\d*\s*|chuyen de\s*\d*\s*)?(?:phat trien kinh te.*)?bien dong va cac dao\b/, 'Bài 33: Phát triển kinh tế và đảm bảo quốc phòng an ninh ở Biển Đông và các đảo, quần đảo'],
+    ];
+    for (const [re, targetLesson] of headingPatterns) {
+      if (re.test(norm)) return targetLesson;
+    }
+  }
+
+  // Khớp Đông Nam Á (Địa lí 11) — chỉ khớp khi dòng ngắn, không phải câu hỏi vùng Đông Nam Bộ
+  if (
+    trimmed.length <= 100 &&
+    !norm.includes('dong nam bo') &&
+    /^(?:chuyen de\s*|chu de\s*|khu vuc\s*)?dong nam a\b/.test(norm)
+  ) {
     return 'Khu vực Đông Nam Á (Địa lí 11 - Kết nối tri thức)';
   }
 
@@ -962,15 +1020,19 @@ function buildQuestionsFromChunks(
           : answerBank.mc[`global::${chunk.qNum}`];
 
       let correctAnswerIndex = 0;
+      let hasMatchedMc = false;
       if (bankIdx !== undefined) {
         correctAnswerIndex = bankIdx;
         matchedAnswers++;
+        hasMatchedMc = true;
       } else if (inlineAnswerIdx !== null) {
         correctAnswerIndex = inlineAnswerIdx;
         matchedAnswers++;
+        hasMatchedMc = true;
       } else if (markedIdx !== null) {
         correctAnswerIndex = markedIdx;
         matchedAnswers++;
+        hasMatchedMc = true;
       } else {
         missingAnswers++;
       }
@@ -984,6 +1046,7 @@ function buildQuestionsFromChunks(
         topic,
         lesson,
         cognitiveLevel: 'Nhận biết',
+        ...(!hasMatchedMc ? { needsAnswerReview: true } : {}),
         ...(tableContext ? { context: tableContext } : {}),
         ...(chunk.imageUrl ? { imageUrl: chunk.imageUrl } : {}),
         ...(inlineExplanation || bankExplanation ? { explanation: inlineExplanation || bankExplanation } : {}),
@@ -1020,7 +1083,8 @@ function buildQuestionsFromChunks(
 
       const bankTf = answerBank.tf[`${lKey}::${chunk.qNum}`] || answerBank.tf[`global::${chunk.qNum}`];
       const hasInlineAll = rawStatements.every(s => s.isTrue !== null);
-      if (bankTf || hasInlineAll) matchedAnswers++;
+      const hasMatchedTf = Boolean(bankTf || hasInlineAll);
+      if (hasMatchedTf) matchedAnswers++;
       else missingAnswers++;
 
       const combinedContext = [contextText, tableContext].filter(Boolean).join('\n\n') || undefined;
@@ -1037,6 +1101,7 @@ function buildQuestionsFromChunks(
         topic,
         lesson,
         cognitiveLevel: 'Thông hiểu',
+        ...(!hasMatchedTf ? { needsAnswerReview: true } : {}),
         ...(combinedContext ? { context: combinedContext } : {}),
         ...(chunk.imageUrl ? { imageUrl: chunk.imageUrl } : {}),
         ...(inlineExplanation || bankExplanation ? { explanation: inlineExplanation || bankExplanation } : {}),
@@ -1074,15 +1139,18 @@ function buildQuestionsFromChunks(
     const bankSa = answerBank.sa[`${lKey}::${chunk.qNum}`] || answerBank.sa[`global::${chunk.qNum}`];
     let correctAnswer = '';
     let unit: string | undefined;
+    let hasMatchedSa = false;
 
     if (bankSa && bankSa.value) {
       correctAnswer = bankSa.value;
       unit = bankSa.unit;
       matchedAnswers++;
+      hasMatchedSa = true;
     } else if (inlineSaVal) {
       correctAnswer = inlineSaVal;
       unit = inlineSaUnit;
       matchedAnswers++;
+      hasMatchedSa = true;
     } else {
       missingAnswers++;
     }
@@ -1096,6 +1164,7 @@ function buildQuestionsFromChunks(
       topic,
       lesson,
       cognitiveLevel: 'Vận dụng',
+      ...(!hasMatchedSa ? { needsAnswerReview: true } : {}),
       ...(tableContext ? { context: tableContext } : {}),
       ...(chunk.imageUrl ? { imageUrl: chunk.imageUrl } : {}),
       ...(inlineExplanation || bankExplanation ? { explanation: inlineExplanation || bankExplanation } : {}),
@@ -1106,7 +1175,7 @@ function buildQuestionsFromChunks(
 
   if (missingAnswers > 0) {
     warnings.push(
-      `Có ${missingAnswers} câu chưa nhận diện được đáp án tự động — thầy/cô có thể tải kèm File đáp án hoặc chọn đáp án trực tiếp ở khung xem trước bên dưới.`
+      `Có ${missingAnswers} câu chưa nhận diện được đáp án tự động — nên lưu Bản nháp để nạp File đáp án / dán bảng đáp án hoặc chỉnh tay trước khi phát hành cho học sinh.`
     );
   }
 
@@ -1124,3 +1193,264 @@ function buildQuestionsFromChunks(
     },
   };
 }
+
+// ── Answer Health Check & Retroactive Answer-Key Import ──────────────────────
+
+export interface BankAnswerHealth {
+  total: number;
+  unverifiedCount: number;
+  emptySaCount: number;
+  invalidMcCount: number;
+  mcDefaultASuspect: boolean;
+  tfUniformSuspect: boolean;
+  hasCriticalIssues: boolean;
+  issues: string[];
+  suspectQuestionIds: Set<string>;
+}
+
+/**
+ * Kiểm tra chất lượng đáp án của một bộ câu hỏi (phát hiện câu thiếu đáp án,
+ * trả lời ngắn bị trống, hoặc nghi ngờ toàn bộ trắc nghiệm bị mặc định đáp án A).
+ */
+export function analyzeBankAnswerHealth(questions: Question[]): BankAnswerHealth {
+  const suspectQuestionIds = new Set<string>();
+  let unverifiedCount = 0;
+  let emptySaCount = 0;
+  let invalidMcCount = 0;
+
+  const mcList: MultipleChoiceQuestion[] = [];
+  const tfList: TrueFalseQuestion[] = [];
+
+  for (const q of questions) {
+    if (!q) continue;
+    if (q.needsAnswerReview) {
+      unverifiedCount++;
+      suspectQuestionIds.add(q.id);
+    }
+    if (q.type === 'multiple_choice') {
+      mcList.push(q);
+      if (
+        typeof q.correctAnswerIndex !== 'number' ||
+        Number.isNaN(q.correctAnswerIndex) ||
+        q.correctAnswerIndex < 0 ||
+        q.correctAnswerIndex >= (q.options?.length || 4)
+      ) {
+        invalidMcCount++;
+        suspectQuestionIds.add(q.id);
+      }
+    } else if (q.type === 'true_false') {
+      tfList.push(q);
+    } else if (q.type === 'short_answer') {
+      if (!String(q.correctAnswer ?? '').trim()) {
+        emptySaCount++;
+        suspectQuestionIds.add(q.id);
+      }
+    }
+  }
+
+  let mcDefaultASuspect = false;
+  if (mcList.length >= 6) {
+    const countA = mcList.filter(q => q.correctAnswerIndex === 0).length;
+    if (countA / mcList.length >= 0.85) {
+      mcDefaultASuspect = true;
+      for (const q of mcList) {
+        if (q.correctAnswerIndex === 0 && q.needsAnswerReview !== false) {
+          suspectQuestionIds.add(q.id);
+        }
+      }
+    }
+  }
+
+  let tfUniformSuspect = false;
+  if (tfList.length >= 3) {
+    const allTrue = tfList.every(q => (q.statements || []).length > 0 && q.statements.every(s => s.isTrue === true));
+    const allFalse = tfList.every(q => (q.statements || []).length > 0 && q.statements.every(s => s.isTrue === false));
+    if (allTrue || allFalse) {
+      tfUniformSuspect = true;
+      for (const q of tfList) {
+        if (q.needsAnswerReview !== false) suspectQuestionIds.add(q.id);
+      }
+    }
+  }
+
+  const issues: string[] = [];
+  if (mcDefaultASuspect) {
+    const countA = mcList.filter(q => q.correctAnswerIndex === 0).length;
+    issues.push(`Nghi mặc định đáp án A: ${countA}/${mcList.length} câu Trắc nghiệm đang có đáp án A.`);
+  }
+  if (invalidMcCount > 0) {
+    issues.push(`${invalidMcCount} câu Trắc nghiệm chưa có đáp án hợp lệ (A/B/C/D).`);
+  }
+  if (tfUniformSuspect) {
+    issues.push(`Nghi chưa gắn đáp án Đúng/Sai (${tfList.length} câu Đ/S có mẫu đáp án giống hệt nhau).`);
+  }
+  if (emptySaCount > 0) {
+    issues.push(`${emptySaCount} câu Trả lời ngắn bị trống đáp số.`);
+  }
+  if (unverifiedCount > 0 && issues.length === 0) {
+    issues.push(`${unverifiedCount} câu chưa xác nhận đáp án.`);
+  }
+
+  const hasCriticalIssues =
+    unverifiedCount > 0 ||
+    emptySaCount > 0 ||
+    invalidMcCount > 0 ||
+    mcDefaultASuspect ||
+    tfUniformSuspect;
+
+  return {
+    total: questions.length,
+    unverifiedCount,
+    emptySaCount,
+    invalidMcCount,
+    mcDefaultASuspect,
+    tfUniformSuspect,
+    hasCriticalIssues,
+    issues,
+    suspectQuestionIds,
+  };
+}
+
+/**
+ * Nạp bổ sung File đáp án (HTML/Text) hoặc bảng đáp án dán nhanh (vd: "1.B 2.C 3.A...")
+ * vào một danh sách câu hỏi đã bóc tách sẵn (trong Xem trước hoặc trong Quản lý).
+ */
+export function applyAnswerKeyToQuestions(
+  questions: Question[],
+  opts: { answerHtml?: string; answerText?: string }
+): { questions: Question[]; matchedCount: number; totalCount: number } {
+  const answerBank = parseAnswerKeyFromHtmlOrText(opts.answerHtml, opts.answerText);
+
+  // Đếm thứ tự câu theo từng (lesson, type) và theo toàn cục từng type để khớp linh hoạt
+  const perLessonTypeCounter: Record<string, number> = {};
+  const globalTypeCounter: Record<QuestionType, number> = {
+    multiple_choice: 0,
+    true_false: 0,
+    short_answer: 0,
+  };
+
+  let matchedCount = 0;
+
+  const updated = questions.map((q) => {
+    const lKey = getLessonKey(q.lesson || '');
+    const ltKey = `${lKey}::${q.type}`;
+    perLessonTypeCounter[ltKey] = (perLessonTypeCounter[ltKey] || 0) + 1;
+    globalTypeCounter[q.type] += 1;
+
+    // Ưu tiên số thứ tự câu gốc nhúng trong id (vd: gv_xxx_b1_mc_12_12 -> 12)
+    const idNumMatch = q.id.match(/_(?:mc|tf|sa)_(\d+)_\d+$/);
+    const idQNum = idNumMatch ? parseInt(idNumMatch[1], 10) : null;
+    const lessonSeqNum = perLessonTypeCounter[ltKey];
+    const globalSeqNum = globalTypeCounter[q.type];
+
+    const candidateNums = Array.from(
+      new Set([idQNum, lessonSeqNum, globalSeqNum].filter((n): n is number => typeof n === 'number' && n > 0))
+    );
+
+    const lookupExp = () => {
+      for (const n of candidateNums) {
+        const e = answerBank.explanations[`${lKey}::${q.type}::${n}`] || answerBank.explanations[`global::${q.type}::${n}`];
+        if (e) return e;
+      }
+      return undefined;
+    };
+
+    if (q.type === 'multiple_choice') {
+      let matchedIdx: number | undefined;
+      for (const n of candidateNums) {
+        if (answerBank.mc[`${lKey}::${n}`] !== undefined) {
+          matchedIdx = answerBank.mc[`${lKey}::${n}`];
+          break;
+        }
+      }
+      if (matchedIdx === undefined) {
+        for (const n of [globalSeqNum, idQNum, lessonSeqNum].filter((n): n is number => typeof n === 'number' && n > 0)) {
+          if (answerBank.mc[`global::${n}`] !== undefined) {
+            matchedIdx = answerBank.mc[`global::${n}`];
+            break;
+          }
+        }
+      }
+      if (matchedIdx !== undefined) {
+        matchedCount++;
+        const exp = lookupExp();
+        return {
+          ...q,
+          correctAnswerIndex: matchedIdx,
+          needsAnswerReview: false,
+          ...(exp ? { explanation: exp } : {}),
+        };
+      }
+      return q;
+    }
+
+    if (q.type === 'true_false') {
+      let matchedTf: boolean[] | undefined;
+      for (const n of candidateNums) {
+        if (answerBank.tf[`${lKey}::${n}`]) {
+          matchedTf = answerBank.tf[`${lKey}::${n}`];
+          break;
+        }
+      }
+      if (!matchedTf) {
+        for (const n of [globalSeqNum, idQNum, lessonSeqNum].filter((n): n is number => typeof n === 'number' && n > 0)) {
+          if (answerBank.tf[`global::${n}`]) {
+            matchedTf = answerBank.tf[`global::${n}`];
+            break;
+          }
+        }
+      }
+      if (matchedTf) {
+        matchedCount++;
+        const exp = lookupExp();
+        return {
+          ...q,
+          statements: q.statements.map((s, sIdx) => ({
+            ...s,
+            isTrue: matchedTf![sIdx] !== undefined ? Boolean(matchedTf![sIdx]) : s.isTrue,
+          })),
+          needsAnswerReview: false,
+          ...(exp ? { explanation: exp } : {}),
+        };
+      }
+      return q;
+    }
+
+    // short_answer
+    let matchedSa: { value: string; unit?: string } | undefined;
+    for (const n of candidateNums) {
+      if (answerBank.sa[`${lKey}::${n}`]?.value) {
+        matchedSa = answerBank.sa[`${lKey}::${n}`];
+        break;
+      }
+    }
+    if (!matchedSa) {
+      for (const n of [globalSeqNum, idQNum, lessonSeqNum].filter((n): n is number => typeof n === 'number' && n > 0)) {
+        if (answerBank.sa[`global::${n}`]?.value) {
+          matchedSa = answerBank.sa[`global::${n}`];
+          break;
+        }
+      }
+    }
+    if (matchedSa) {
+      matchedCount++;
+      const exp = lookupExp();
+      return {
+        ...q,
+        correctAnswer: matchedSa.value,
+        ...(matchedSa.unit ? { unit: matchedSa.unit } : {}),
+        needsAnswerReview: false,
+        ...(exp ? { explanation: exp } : {}),
+      };
+    }
+
+    return q;
+  });
+
+  return {
+    questions: updated,
+    matchedCount,
+    totalCount: questions.length,
+  };
+}
+

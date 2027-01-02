@@ -6,6 +6,9 @@ import {
   parseQuestionBankFromText,
   splitShortAnswerValueAndUnit,
   getTopicForLesson,
+  analyzeBankAnswerHealth,
+  applyAnswerKeyToQuestions,
+  matchLessonHeading,
 } from '../src/utils/questionBankParser.ts';
 
 test('splitShortAnswerValueAndUnit extracts numeric answer and unit cleanly', () => {
@@ -125,4 +128,47 @@ test('parseQuestionBankFromHtml parses full real CAUHOITN.docx + dapantunhien.do
   assert.equal(parsed.stats.byLesson['Bài 2: Thiên nhiên nhiệt đới ẩm gió mùa'], 42);
   assert.equal(parsed.stats.byLesson['Bài 3: Sự phân hoá đa dạng của thiên nhiên'], 40);
   assert.equal(parsed.stats.byLesson['Bài 5: Vấn đề sử dụng hợp lí tài nguyên thiên nhiên và bảo vệ môi trường'], 24);
+});
+
+test('analyzeBankAnswerHealth flags default-A batches and applyAnswerKeyToQuestions repairs them', () => {
+  const rawWithoutKey = Array.from({ length: 8 }, (_, i) => `
+Câu ${i + 1}. Câu hỏi thử nghiệm số ${i + 1} về vị trí địa lí nước ta?
+A. Đáp án A.
+B. Đáp án B.
+C. Đáp án C.
+D. Đáp án D.
+`).join('\n');
+
+  const parsed = parseQuestionBankFromText(rawWithoutKey, {
+    defaultLesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
+    defaultFormat: 'multiple_choice',
+    idPrefix: 'nokey_test',
+  });
+
+  assert.equal(parsed.stats.missingAnswers, 8);
+  assert.ok(parsed.questions.every(q => q.needsAnswerReview === true));
+
+  const healthBefore = analyzeBankAnswerHealth(parsed.questions);
+  assert.equal(healthBefore.hasCriticalIssues, true);
+  assert.equal(healthBefore.mcDefaultASuspect, true);
+
+  const repaired = applyAnswerKeyToQuestions(parsed.questions, {
+    answerText: '1.B 2.C 3.D 4.A 5.B 6.C 7.D 8.B',
+  });
+  assert.equal(repaired.matchedCount, 8);
+  assert.deepEqual(
+    repaired.questions.map(q => (q.type === 'multiple_choice' ? q.correctAnswerIndex : -1)),
+    [1, 2, 3, 0, 1, 2, 3, 1]
+  );
+
+  const healthAfter = analyzeBankAnswerHealth(repaired.questions);
+  assert.equal(healthAfter.hasCriticalIssues, false);
+  assert.equal(healthAfter.mcDefaultASuspect, false);
+});
+
+test('matchLessonHeading recognizes spaced PDF headings and standalone region titles', () => {
+  assert.equal(matchLessonHeading('B À I 2 4. KHAI THÁC THẾ MẠNH Ở TRUNG DU VÀ MIỀN NÚI BẮC BỘ'), 'Bài 24: Khai thác thế mạnh ở Trung du và miền núi Bắc Bộ');
+  assert.equal(matchLessonHeading('ĐÔ THỊ HÓA'), 'Bài 9: Đô thị hoá');
+  assert.equal(matchLessonHeading('VÙNG ĐÔNG NAM BỘ'), 'Bài 30: Phát triển kinh tế - xã hội ở Đông Nam Bộ');
+  assert.equal(matchLessonHeading('Câu 1. Vùng Đông Nam Bộ có thế mạnh nào?'), null);
 });
