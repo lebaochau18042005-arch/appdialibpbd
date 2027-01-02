@@ -386,6 +386,24 @@ function extractTfTableStatements(tableHtml: string): Array<{ text: string; isTr
 }
 
 /**
+ * Nhận diện bảng Word chứa 4 phương án trắc nghiệm (A. ... | B. ... / C. ... | D. ...)
+ */
+function isMcOptionTable(tableHtml: string): boolean {
+  const cellMatches = tableHtml.match(/<(?:th|td)[\s\S]*?<\/(?:th|td)>/gi) || [];
+  if (cellMatches.length < 2 || cellMatches.length > 8) return false;
+  const cells = cellMatches.map(c => stripTags(c).replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const optCells = cells.filter(c => /^[A-D]\s*[.):]\s*\S/i.test(c));
+  return optCells.length >= 3;
+}
+
+function extractMcTableOptionLines(tableHtml: string): string[] {
+  const cellMatches = tableHtml.match(/<(?:th|td)[\s\S]*?<\/(?:th|td)>/gi) || [];
+  return cellMatches
+    .map(c => stripTags(c).replace(/\s+/g, ' ').trim())
+    .filter(c => /^[A-D]\s*[.):]\s*\S/i.test(c));
+}
+
+/**
  * Tách đáp số và đơn vị từ chuỗi đáp án ngắn (vd: "14 giờ" -> { value: "14", unit: "giờ" }, "90,1%" -> { value: "90,1", unit: "%" }, "2 275 m" -> { value: "2275", unit: "m" })
  */
 export function splitShortAnswerValueAndUnit(raw: string): { value: string; unit?: string } {
@@ -684,43 +702,34 @@ function extractInlineOptions(lines: string[]): {
 
   const joined = filteredLines.join('\n');
 
-  // Tách 4 phương án A. B. C. D. (cả dạng mỗi phương án 1 dòng lẫn cùng 1 dòng)
-  const optionRegex = /(?:^|\n|\s{2,})([A-D])\s*[.)]\s+/g;
-  const markers: Array<{ letter: string; index: number; contentStart: number }> = [];
-  let m: RegExpExecArray | null;
-  while ((m = optionRegex.exec(joined)) !== null) {
-    const letter = m[1].toUpperCase();
-    // Bảo đảm thứ tự A -> B -> C -> D liên tiếp
-    const expected = 'ABCD'[markers.length];
-    if (letter === expected) {
-      markers.push({
-        letter,
-        index: m.index,
-        contentStart: m.index + m[0].length,
-      });
-      if (markers.length === 4) break;
-    }
-  }
-
-  if (markers.length < 4) {
-    // Fallback: tìm từng dòng bắt đầu bằng A. / B. / C. / D.
-    const fallbackMarkers: Array<{ letter: string; index: number; contentStart: number }> = [];
-    const lineOptRe = /(?:^|\s)([A-D])\.\s+/g;
-    while ((m = lineOptRe.exec(joined)) !== null) {
-      const letter = m[1].toUpperCase();
-      const expected = 'ABCD'[fallbackMarkers.length];
+  // Tách 4 phương án A. B. C. D. (hỗ trợ cả mỗi phương án 1 dòng, cùng 1 dòng cách 1/2 dấu cách, A. / A) / A:)
+  const tryMatchOptions = (re: RegExp) => {
+    const found: Array<{ letter: string; index: number; contentStart: number }> = [];
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(joined)) !== null) {
+      const letter = match[1].toUpperCase();
+      const expected = 'ABCD'[found.length];
       if (letter === expected) {
-        fallbackMarkers.push({
+        found.push({
           letter,
-          index: m.index,
-          contentStart: m.index + m[0].length,
+          index: match.index,
+          contentStart: match.index + match[0].length,
         });
-        if (fallbackMarkers.length === 4) break;
+        if (found.length === 4) break;
       }
     }
-    if (fallbackMarkers.length === 4) {
-      markers.splice(0, markers.length, ...fallbackMarkers);
-    }
+    return found;
+  };
+
+  let markers = tryMatchOptions(/(?:^|\n|\s{2,})([A-D])\s*[.)]\s+/g);
+  if (markers.length < 4) {
+    const fb1 = tryMatchOptions(/(?:^|\s)([A-D])\s*[.)]\s+/g);
+    if (fb1.length > markers.length) markers = fb1;
+  }
+  if (markers.length < 4) {
+    // Fallback cho trường hợp không có khoảng trắng sau dấu chấm/ngoặc (vd: "A.Hà Nội" hoặc "A)Hà Nội")
+    const fb2 = tryMatchOptions(/(?:^|\n|\s)([A-D])[.)](?=\s*[^\s.)])/g);
+    if (fb2.length > markers.length) markers = fb2;
   }
 
   if (markers.length >= 2) {
@@ -746,14 +755,26 @@ function extractParagraphTfStatements(lines: string[]): {
   const statements: Array<{ text: string; isTrue: boolean | null }> = [];
   const beforeStmtLines: string[] = [];
 
-  for (const line of lines) {
+  // Tách trường hợp PDF gộp nhiều ý a) ... b) ... c) ... d) ... vào cùng 1 dòng
+  const expandedLines: string[] = [];
+  for (const rawLine of lines) {
+    const splitParts = rawLine
+      .replace(/\s+(?=[b-d]\s*[).]\s*\S)/g, '\n')
+      .split('\n')
+      .map(s => s.trim())
+      .filter(Boolean);
+    expandedLines.push(...splitParts);
+  }
+
+  for (const line of expandedLines) {
     const expMatch = line.match(/^(?:Lời giải|Giải thích|Hướng dẫn)\s*[:.-]\s*(.+)$/i);
     if (expMatch) {
       inlineExplanation = expMatch[1].trim();
       continue;
     }
 
-    const stmtMatch = line.match(/^([a-d])\s*[).]\s+(.+)$/i);
+    // Hỗ trợ: "a) ...", "a. ...", "a)Không có cách", "a: ...", "a/ ..."
+    const stmtMatch = line.match(/^([a-d])\s*[).:/-]\s*(.+)$/i);
     if (stmtMatch && statements.length < 4) {
       const letter = stmtMatch[1].toLowerCase();
       let body = stmtMatch[2].trim();
@@ -797,21 +818,101 @@ function extractParagraphTfStatements(lines: string[]): {
   return { stem, contextLines, statements, inlineExplanation };
 }
 
+/**
+ * Tìm vị trí tách phần BẢNG ĐÁP ÁN CUỐI FILE một cách an toàn:
+ * - Bỏ qua dòng đáp án nội tuyến ("Đáp án: A", "Đáp án đúng: B")
+ * - KHÔNG bao giờ cắt ngang file nếu phía sau tiêu đề vẫn còn nhiều câu hỏi đầy đủ (tránh mất 180/200 câu khi file có đáp án sau từng chuyên đề!)
+ */
+function findTrailingAnswerSectionIndex(content: string, isHtml: boolean): number {
+  const re = isHtml
+    ? /<(?:p|h[1-6])[^>]*>\s*(?:<(?:strong|b|u|span)[^>]*>\s*)*(?:ĐÁP ÁN|BẢNG ĐÁP ÁN|HƯỚNG DẪN CHẤM|PHẦN\s*ĐÁP ÁN)(?:\s+VÀ\s+LỜI GIẢI|\s+CHI TIẾT|\s+NHANH|\s+THAM KHẢO)?\s*(?:<\/(?:strong|b|u|span)>\s*)*<\/(?:p|h[1-6])>/gi
+    : /(?:^|\n)[ \t]*(?:ĐÁP ÁN|BẢNG ĐÁP ÁN|HƯỚNG DẪN CHẤM|PHẦN\s*ĐÁP ÁN)(?:\s+VÀ\s+LỜI GIẢI|\s+CHI TIẾT|\s+NHANH|\s+THAM KHẢO)?[ \t]*(?=\n|$)/gi;
+
+  const candidates: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    if (m.index > content.length * 0.25) {
+      candidates.push(m.index);
+    }
+  }
+
+  // Duyệt từ cuối lên để lấy đúng phần đáp án tổng ở cuối file (nếu có)
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const idx = candidates[i];
+    const tail = isHtml ? stripTags(content.slice(idx)) : content.slice(idx);
+    // Nếu phần đuôi vẫn chứa từ 2 bộ phương án A/B/C/D trở lên thì đó là chuyên đề tiếp theo, KHÔNG cắt!
+    const mcBlocksInTail = (tail.match(/(?:^|\n)\s*A\s*[.)]\s+\S/g) || []).length;
+    const tfBlocksInTail = (tail.match(/(?:^|\n)\s*a\s*[).]\s+\S/g) || []).length;
+    if (mcBlocksInTail >= 2 || tfBlocksInTail >= 4) {
+      continue;
+    }
+    return idx;
+  }
+  return -1;
+}
+
+/**
+ * Nhận diện dòng bắt đầu 1 câu hỏi theo nhiều quy ước phổ biến của giáo viên Việt Nam:
+ * - "Câu 1.", "Câu 1:", "Câu 1)", "Câu 1/", "Câu 1 Nội dung...", "Câu hỏi 1.", "[Câu 1]"
+ * - "Bài tập 1." hoặc "Bài 1." khi không phải tiêu đề bài học (hoặc đã cố định bài học)
+ * - "1. ...", "1) ..." khi chế độ allowPlainNumber bật (file đánh số thuần 1..200 không có chữ "Câu")
+ */
+function matchQuestionStart(
+  text: string,
+  opts: { allowPlainNumber: boolean; allowBaiAsQuestion: boolean }
+): { qNum: number; rest: string } | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  // 1. Chuẩn "Câu 1.", "Câu 1:", "Câu 1)", "Câu 1/", "Câu hỏi 1.", "[Câu 1]", "(Câu 1)"
+  const cauMatch = trimmed.match(/^(?:[\[(]\s*)?Câu(?:\s+hỏi)?\s+(\d{1,4})\s*(?:[\])]\s*)?(?:[.:–—\/)-]\s*|\s+(?=[^\d]))([\s\S]*)$/i);
+  if (cauMatch) {
+    return { qNum: parseInt(cauMatch[1], 10), rest: cauMatch[2].trim() };
+  }
+
+  // 2. "Bài tập 1." hoặc "Bài 1." khi nội dung là 1 câu hỏi (hoặc đã chọn cố định bài học)
+  const baiMatch = trimmed.match(/^Bài(?:\s+tập)?\s+(\d{1,4})\s*[.:–—)-]\s*([\s\S]+)$/i);
+  if (baiMatch) {
+    const rest = baiMatch[2].trim();
+    const looksLikeQuestion =
+      opts.allowBaiAsQuestion ||
+      rest.endsWith('?') ||
+      rest.length > 95 ||
+      /(?:cho bảng|cho biểu đồ|tính|bao nhiêu|làm tròn|căn cứ vào|dựa vào)/i.test(rest);
+    if (looksLikeQuestion) {
+      return { qNum: parseInt(baiMatch[1], 10), rest };
+    }
+  }
+
+  // 3. Đánh số thuần "1. Nội dung..." hoặc "1) Nội dung..." (tránh nhầm năm như "2024.")
+  if (opts.allowPlainNumber) {
+    const plainMatch = trimmed.match(/^(\d{1,3})\s*[.)]\s+([\s\S]+)$/);
+    if (plainMatch) {
+      const qNum = parseInt(plainMatch[1], 10);
+      const rest = plainMatch[2].trim();
+      if (qNum >= 1 && qNum <= 500 && rest.length >= 8 && !/^(?:năm|tháng|ngày)\b/i.test(rest)) {
+        return { qNum, rest };
+      }
+    }
+  }
+
+  return null;
+}
+
 // ── Main Entry Points ────────────────────────────────────────────────────────
 
 /**
  * Phân tích file câu hỏi ở định dạng HTML (từ mammoth.convertToHtml cho .docx)
  */
 export function parseQuestionBankFromHtml(html: string, options: ParseBankOptions): ParsedBankResult {
-  // Tách phần ĐÁP ÁN ở cuối file (nếu giáo viên để đáp án chung 1 file)
+  // Tách phần ĐÁP ÁN ở cuối file an toàn (không cắt ngang nếu sau đó vẫn còn câu hỏi)
   let questionHtml = html;
   let embeddedAnswerHtml = '';
 
-  const answerSplitRe = /<(?:p|h[1-6])[^>]*>\s*(?:<(?:strong|b|u)[^>]*>\s*)*(?:ĐÁP ÁN|BẢNG ĐÁP ÁN|HƯỚNG DẪN CHẤM|PHẦN\s*ĐÁP ÁN)(?:\s+VÀ\s+LỜI GIẢI|\s+CHI TIẾT|\s+NHANH)?\b/i;
-  const splitMatch = answerSplitRe.exec(html);
-  if (splitMatch && splitMatch.index > html.length * 0.25) {
-    questionHtml = html.slice(0, splitMatch.index);
-    embeddedAnswerHtml = html.slice(splitMatch.index);
+  const splitIdx = findTrailingAnswerSectionIndex(html, true);
+  if (splitIdx > 0) {
+    questionHtml = html.slice(0, splitIdx);
+    embeddedAnswerHtml = html.slice(splitIdx);
   }
 
   const answerBank = parseAnswerKeyFromHtmlOrText(
@@ -820,6 +921,11 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
     options.preferredGrade
   );
 
+  // Kiểm tra xem tài liệu có dùng chữ "Câu N" hay dùng đánh số thuần "1. 2. 3." / Word <ol><li>
+  const plainPreview = stripTags(questionHtml);
+  const explicitCauCount = (plainPreview.match(/(?:^|\n)\s*(?:[\[(]\s*)?Câu(?:\s+hỏi)?\s+\d{1,4}\b/gi) || []).length;
+  const allowPlainNumber = explicitCauCount < 3;
+
   // Duyệt từng block phần tử trong questionHtml: table, p, h1-h6, li
   const tokenRegex = /<table[\s\S]*?<\/table>|<p[\s\S]*?<\/p>|<h[1-6][\s\S]*?<\/h[1-6]>|<li[\s\S]*?<\/li>/gi;
   const chunks: RawQuestionChunk[] = [];
@@ -827,6 +933,7 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
   let currentLesson: string | null = options.defaultLesson === 'auto' ? null : options.defaultLesson;
   let currentFormat: QuestionType | null = options.defaultFormat === 'auto' ? null : options.defaultFormat;
   let currentChunk: RawQuestionChunk | null = null;
+  let autoListQNum = 0;
 
   const pushChunk = () => {
     if (currentChunk) {
@@ -846,6 +953,10 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
           if (stmts.length > 0) {
             currentChunk.tfTableStatements.push(...stmts);
           }
+        } else if (isMcOptionTable(token)) {
+          // Bảng chứa 4 phương án A. B. C. D. (rất hay gặp trong file Word của giáo viên!)
+          const optLines = extractMcTableOptionLines(token);
+          currentChunk.textLines.push(...optLines);
         } else {
           const md = htmlTableToMarkdown(token);
           if (md) currentChunk.tables.push(md);
@@ -866,14 +977,14 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
     }
     if (!text) continue;
 
-    // Kiểm tra tiêu đề Bài học (chỉ đổi khi chế độ defaultLesson === 'auto')
-    const detectedLesson = matchLessonHeading(text, options.preferredGrade);
-    if (detectedLesson) {
-      pushChunk();
-      if (options.defaultLesson === 'auto') {
+    // Kiểm tra tiêu đề Bài học (tránh ăn nhầm "Bài 1. Cho bảng số liệu..." khi đã cố định bài học)
+    if (options.defaultLesson === 'auto') {
+      const detectedLesson = matchLessonHeading(text, options.preferredGrade);
+      if (detectedLesson) {
+        pushChunk();
         currentLesson = detectedLesson;
+        continue;
       }
-      continue;
     }
 
     // Kiểm tra tiêu đề Dạng thức (chỉ đổi khi chế độ defaultFormat === 'auto')
@@ -886,17 +997,43 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
       continue;
     }
 
-    // Kiểm tra bắt đầu 1 câu hỏi mới: "Câu 1." / "Câu 1:"
-    const qStartMatch = text.match(/^Câu\s+(\d{1,3})\s*[.:–—-]\s*([\s\S]*)$/i);
+    // Kiểm tra bắt đầu 1 câu hỏi mới
+    const qStartMatch = matchQuestionStart(text, {
+      allowPlainNumber,
+      allowBaiAsQuestion: options.defaultLesson !== 'auto',
+    });
     if (qStartMatch) {
       pushChunk();
-      const qNum = parseInt(qStartMatch[1], 10);
-      const restLines = qStartMatch[2]
+      const restLines = qStartMatch.rest
         .split('\n')
         .map(s => s.trim())
         .filter(Boolean);
       currentChunk = {
-        qNum,
+        qNum: qStartMatch.qNum,
+        lesson: currentLesson,
+        sectionFormat: currentFormat,
+        textLines: restLines,
+        rawHtml: token,
+        tables: [],
+        tfTableStatements: [],
+        imageUrl: imgSrc,
+      };
+      continue;
+    }
+
+    // Hỗ trợ danh sách tự đánh số của Word (<ol><li>...</li></ol>) khi không có chữ "Câu 1."
+    if (
+      /^<li\b/i.test(token) &&
+      allowPlainNumber &&
+      !/^[A-D]\s*[.)]/i.test(text) &&
+      !/^[a-d]\s*[).]/i.test(text) &&
+      (text.length >= 18 || text.includes('?') || /(?:^|\s)A\s*[.)]/.test(text))
+    ) {
+      pushChunk();
+      autoListQNum++;
+      const restLines = text.split('\n').map(s => s.trim()).filter(Boolean);
+      currentChunk = {
+        qNum: autoListQNum,
         lesson: currentLesson,
         sectionFormat: currentFormat,
         textLines: restLines,
@@ -927,15 +1064,14 @@ export function parseQuestionBankFromHtml(html: string, options: ParseBankOption
  * Phân tích file câu hỏi ở định dạng văn bản thuần (từ .txt hoặc text trích xuất từ PDF)
  */
 export function parseQuestionBankFromText(text: string, options: ParseBankOptions): ParsedBankResult {
-  const normalized = text.replace(/\r/g, '');
+  const normalized = normalizeBrokenPdfText(text).replace(/\r/g, '');
   let questionText = normalized;
   let embeddedAnswerText = '';
 
-  const answerSplitRe = /\n\s*(?:ĐÁP ÁN|BẢNG ĐÁP ÁN|HƯỚNG DẪN CHẤM|PHẦN\s*ĐÁP ÁN)\b/i;
-  const splitMatch = answerSplitRe.exec(normalized);
-  if (splitMatch && splitMatch.index > normalized.length * 0.25) {
-    questionText = normalized.slice(0, splitMatch.index);
-    embeddedAnswerText = normalized.slice(splitMatch.index);
+  const splitIdx = findTrailingAnswerSectionIndex(normalized, false);
+  if (splitIdx > 0) {
+    questionText = normalized.slice(0, splitIdx);
+    embeddedAnswerText = normalized.slice(splitIdx);
   }
 
   const answerBank = parseAnswerKeyFromHtmlOrText(
@@ -944,7 +1080,12 @@ export function parseQuestionBankFromText(text: string, options: ParseBankOption
     options.preferredGrade
   );
 
-  const lines = questionText.split('\n').map(l => l.trim()).filter(Boolean);
+  // Tách trường hợp PDF dính câu tiếp theo vào cuối dòng trước (vd: "... D. Nam Bộ. Câu 21. Vùng nào...")
+  const preparedText = questionText.replace(/([.?!:;])\s+(Câu(?:\s+hỏi)?\s+\d{1,4}\s*[.:–—)/])/gi, '$1\n$2');
+  const lines = preparedText.split('\n').map(l => l.trim()).filter(Boolean);
+  const explicitCauCount = lines.filter(l => /^(?:[\[(]\s*)?Câu(?:\s+hỏi)?\s+\d{1,4}\b/i.test(l)).length;
+  const allowPlainNumber = explicitCauCount < 3;
+
   const chunks: RawQuestionChunk[] = [];
 
   let currentLesson: string | null = options.defaultLesson === 'auto' ? null : options.defaultLesson;
@@ -959,11 +1100,13 @@ export function parseQuestionBankFromText(text: string, options: ParseBankOption
   };
 
   for (const line of lines) {
-    const detectedLesson = matchLessonHeading(line, options.preferredGrade);
-    if (detectedLesson) {
-      pushChunk();
-      if (options.defaultLesson === 'auto') currentLesson = detectedLesson;
-      continue;
+    if (options.defaultLesson === 'auto') {
+      const detectedLesson = matchLessonHeading(line, options.preferredGrade);
+      if (detectedLesson) {
+        pushChunk();
+        currentLesson = detectedLesson;
+        continue;
+      }
     }
 
     const detectedFormat = matchFormatHeading(line);
@@ -973,16 +1116,17 @@ export function parseQuestionBankFromText(text: string, options: ParseBankOption
       continue;
     }
 
-    const qStartMatch = line.match(/^Câu\s+(\d{1,3})\s*[.:–—-]\s*(.*)$/i);
+    const qStartMatch = matchQuestionStart(line, {
+      allowPlainNumber,
+      allowBaiAsQuestion: options.defaultLesson !== 'auto',
+    });
     if (qStartMatch) {
       pushChunk();
-      const qNum = parseInt(qStartMatch[1], 10);
-      const rest = qStartMatch[2].trim();
       currentChunk = {
-        qNum,
+        qNum: qStartMatch.qNum,
         lesson: currentLesson,
         sectionFormat: currentFormat,
-        textLines: rest ? [rest] : [],
+        textLines: qStartMatch.rest ? [qStartMatch.rest] : [],
         rawHtml: line,
         tables: [],
         tfTableStatements: [],

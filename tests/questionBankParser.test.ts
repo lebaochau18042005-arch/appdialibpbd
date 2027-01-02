@@ -177,3 +177,53 @@ test('matchLessonHeading recognizes spaced PDF headings, standalone titles, and 
   assert.equal(matchLessonHeading('Bài 5. Thực hành', 11), 'Địa 11 - Bài 5: Thực hành: Viết báo cáo về nền kinh tế tri thức');
   assert.equal(matchLessonHeading('Bài 5. Chuyển động Trái Đất', 10), 'Địa 10 - Bài 5: Hệ quả địa lí các chuyển động của Trái Đất');
 });
+
+test('parseQuestionBankFromText preserves all 200 questions even with mid-file answer sections and compact formatting', () => {
+  const sections: string[] = [];
+  for (let s = 0; s < 10; s++) {
+    const start = s * 20 + 1;
+    const qs = Array.from({ length: 20 }, (_, i) => {
+      const n = start + i;
+      return `Câu ${n}) Nội dung câu hỏi số ${n} về địa lí Việt Nam?\nA.Phương án A${n} B.Phương án B${n} C.Phương án C${n} D.Phương án D${n}\nĐáp án: B`;
+    }).join('\n');
+    sections.push(`CHUYÊN ĐỀ ${s + 1}\n${qs}\nĐÁP ÁN\n1.B 2.B`);
+  }
+  const parsed = parseQuestionBankFromText(sections.join('\n\n'), {
+    defaultLesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
+    defaultFormat: 'multiple_choice',
+    idPrefix: 'bulk200',
+  });
+  assert.equal(parsed.stats.total, 200);
+  assert.equal(parsed.stats.multiple_choice, 200);
+  assert.equal(parsed.stats.missingAnswers, 0);
+});
+
+test('parseQuestionBankFromHtml extracts Word MC option tables and plain-numbered short-answer questions', () => {
+  const htmlMcTable = `
+    <p>Câu 1. Thủ đô của Việt Nam là thành phố nào?</p>
+    <table>
+      <tr><td><u>A.</u> Hà Nội</td><td>B. Hải Phòng</td></tr>
+      <tr><td>C. Đà Nẵng</td><td>D. Cần Thơ</td></tr>
+    </table>
+  `;
+  const mcParsed = parseQuestionBankFromHtml(htmlMcTable, {
+    defaultLesson: 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ',
+    defaultFormat: 'multiple_choice',
+    idPrefix: 'mctbl',
+  });
+  assert.equal(mcParsed.stats.total, 1);
+  assert.equal(mcParsed.questions[0].type, 'multiple_choice');
+  if (mcParsed.questions[0].type === 'multiple_choice') {
+    assert.equal(mcParsed.questions[0].correctAnswerIndex, 0);
+    assert.deepEqual(mcParsed.questions[0].options, ['Hà Nội', 'Hải Phòng', 'Đà Nẵng', 'Cần Thơ']);
+  }
+
+  const plainNumbered = Array.from({ length: 5 }, (_, i) => `${i + 1}. Tính nhiệt độ tại đỉnh núi cao ${1000 + i * 200} m?\nĐáp số: ${20 - i} °C`).join('\n');
+  const saParsed = parseQuestionBankFromText(plainNumbered, {
+    defaultLesson: 'Địa 10 - Bài 9: Khí quyển, các yếu tố khí hậu',
+    defaultFormat: 'short_answer',
+    idPrefix: 'plain5',
+  });
+  assert.equal(saParsed.stats.total, 5);
+  assert.equal(saParsed.stats.short_answer, 5);
+});

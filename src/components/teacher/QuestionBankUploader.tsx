@@ -83,6 +83,47 @@ async function readPdfText(file: File): Promise<string> {
   return normalizeBrokenPdfText(pages.join('\n\n'));
 }
 
+function splitTextIntoAiChunks(rawText: string, maxChars = 7000): string[] {
+  const cleaned = rawText.replace(/\r/g, '').trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxChars) return [cleaned];
+
+  // Tách ưu tiên theo ranh giới "Câu N." / "Bài N." để không cắt đôi 1 câu hỏi
+  const blocks = cleaned.split(/\n(?=(?:[\[(]\s*)?(?:Câu(?:\s+hỏi)?|Bài(?:\s+tập)?)\s+\d{1,4}\b)/i);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    if (block.length > maxChars) {
+      if (current.trim()) {
+        chunks.push(current.trim());
+        current = '';
+      }
+      // Fallback cắt theo dòng nếu 1 block quá dài
+      const lines = block.split('\n');
+      for (const line of lines) {
+        if ((current + '\n' + line).length > maxChars && current.trim()) {
+          chunks.push(current.trim());
+          current = line;
+        } else {
+          current = current ? `${current}\n${line}` : line;
+        }
+      }
+      continue;
+    }
+
+    if ((current + '\n' + block).length > maxChars && current.trim()) {
+      chunks.push(current.trim());
+      current = block;
+    } else {
+      current = current ? `${current}\n${block}` : block;
+    }
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks;
+}
+
 export default function QuestionBankUploader({ teacherName, teacherEmail }: QuestionBankUploaderProps) {
   const { allQuestions, allTeacherQuestions, customQuestions, publishedCustomQuestions, batches } = useQuestionBank();
   const defaultCount = questionBankService.getDefaultQuestions().length;
@@ -98,6 +139,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
   const [batchTitle, setBatchTitle] = useState<string>('');
   const [isParsing, setIsParsing] = useState(false);
   const [parseMode, setParseMode] = useState<'fast' | 'ai' | null>(null);
+  const [aiParseStatus, setAiParseStatus] = useState<string>('');
   const [parseError, setParseError] = useState<string>('');
 
   // ── Preview States ──
@@ -287,47 +329,88 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
     }
     setIsParsing(true);
     setParseMode('ai');
+    setAiParseStatus('Đang đọc nội dung file...');
     setParseError('');
     setSaveMessage('');
 
     try {
       const ext = questionFile.name.split('.').pop()?.toLowerCase() || '';
       let aiQuestions: Question[] = [];
+      let rawText = '';
 
-      if (ext === 'pdf' || ['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+      if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+        setAiParseStatus('AI đang đọc ảnh...');
         aiQuestions = await extractQuestionsFromMedia(questionFile);
+      } else if (ext === 'pdf') {
+        setAiParseStatus('Đang trích xuất văn bản PDF...');
+        const pdfText = await readPdfText(questionFile);
+        if (!pdfText.trim()) {
+          // PDF scan không có lớp chữ -> dùng Gemini Vision trực tiếp
+          setAiParseStatus('PDF dạng ảnh scan — đang gửi AI Vision...');
+          aiQuestions = await extractQuestionsFromMedia(questionFile);
+        } else {
+          rawText = pdfText;
+        }
       } else if (ext === 'docx') {
         const buf = await questionFile.arrayBuffer();
         const res = await mammoth.extractRawText({ arrayBuffer: buf });
-        let combined = res.value;
-        if (answerFile) {
-          const aExt = answerFile.name.split('.').pop()?.toLowerCase() || '';
-          const aText = aExt === 'docx'
-            ? (await mammoth.extractRawText({ arrayBuffer: await answerFile.arrayBuffer() })).value
-            : aExt === 'pdf'
-              ? await readPdfText(answerFile)
-              : await answerFile.text();
-          combined += `\n\n--- ĐÁP ÁN KÈM THEO ---\n${aText}`;
-        }
-        aiQuestions = await generateExamFromContext(combined);
+        rawText = res.value;
       } else {
-        const txt = await questionFile.text();
-        aiQuestions = await generateExamFromContext(txt);
+        rawText = await questionFile.text();
+      }
+
+      // Chia nhỏ văn bản dài (vd: file 200 câu) thành từng phần ~15-20 câu để AI không bị cắt cụt ở ~20 câu
+      if (rawText.trim()) {
+        const chunks = splitTextIntoAiChunks(rawText, 7000);
+        const collected: Question[] = [];
+        for (let i = 0; i < chunks.length; i++) {
+          setAiParseStatus(`AI đang bóc tách phần ${i + 1}/${chunks.length} (đã lấy ${collected.length} câu)...`);
+          const partQs = await generateExamFromContext(chunks[i]);
+          if (Array.isArray(partQs) && partQs.length > 0) {
+            collected.push(...partQs);
+          }
+        }
+        aiQuestions = collected;
       }
 
       const prefix = `gv_ai_${Date.now().toString(36)}`;
-      const normalized = aiQuestions.map((q, idx) => {
+      let normalized: Question[] = aiQuestions.map((q, idx) => {
         const lesson = selectedLesson !== 'auto' ? selectedLesson : (q.lesson || 'Bài 1: Vị trí địa lí và phạm vi lãnh thổ');
         const topic = getTopicForLesson(lesson);
-        const type = selectedFormat !== 'auto' ? selectedFormat : q.type;
+        const canForceType =
+          selectedFormat !== 'auto' &&
+          ((selectedFormat === 'multiple_choice' && q.type === 'multiple_choice') ||
+            (selectedFormat === 'true_false' && q.type === 'true_false') ||
+            selectedFormat === 'short_answer');
+        const type = canForceType ? selectedFormat : q.type;
+        const needsReview =
+          (q.type === 'multiple_choice' && (typeof q.correctAnswerIndex !== 'number' || q.correctAnswerIndex < 0)) ||
+          (q.type === 'short_answer' && !String(q.correctAnswer ?? '').trim());
         return {
           ...q,
           id: `${prefix}_${idx + 1}`,
           type,
           lesson,
           topic,
+          ...(needsReview ? { needsAnswerReview: true } : {}),
         } as Question;
       });
+
+      // Nếu có file đáp án riêng thì tự động áp vào kết quả AI
+      if (answerFile && normalized.length > 0) {
+        setAiParseStatus('Đang ghép file đáp án kèm theo...');
+        const aExt = answerFile.name.split('.').pop()?.toLowerCase() || '';
+        let answerHtml: string | undefined;
+        let answerText: string | undefined;
+        if (aExt === 'docx') {
+          answerHtml = (await mammoth.convertToHtml({ arrayBuffer: await answerFile.arrayBuffer() })).value;
+        } else if (aExt === 'pdf') {
+          answerText = await readPdfText(answerFile);
+        } else {
+          answerText = await answerFile.text();
+        }
+        normalized = applyAnswerKeyToQuestions(normalized, { answerHtml, answerText }).questions;
+      }
 
       if (normalized.length === 0) {
         setParseError('AI không trích xuất được câu hỏi nào từ file này.');
@@ -335,12 +418,17 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
         setPreviewQuestions(normalized);
         setPreviewWarnings([]);
         setPreviewFormatFilter('all');
+        if (!batchTitle) {
+          const cleanName = questionFile.name.replace(/\.[^.]+$/, '');
+          setBatchTitle(selectedLesson !== 'auto' ? `${selectedLesson} (${cleanName})` : cleanName);
+        }
       }
     } catch (err: any) {
       setParseError(err?.message || 'Lỗi khi gọi AI bóc tách. Hãy kiểm tra API Key Gemini hoặc dùng "Bóc tách nhanh".');
     } finally {
       setIsParsing(false);
       setParseMode(null);
+      setAiParseStatus('');
     }
   };
 
@@ -921,7 +1009,7 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
                 className="sm:w-auto py-3.5 px-5 rounded-2xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-2 border-indigo-200 font-black text-sm transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {isParsing && parseMode === 'ai' ? (
-                  <><Loader2 size={18} className="animate-spin" /> AI đang phân tích...</>
+                  <><Loader2 size={18} className="animate-spin" /> {aiParseStatus || 'AI đang phân tích...'}</>
                 ) : (
                   <><Sparkles size={18} /> 🤖 Bóc tách bằng AI (PDF scan/Ảnh)</>
                 )}
@@ -1097,11 +1185,14 @@ export default function QuestionBankUploader({ teacherName, teacherEmail }: Ques
               {previewWarnings.length > 0 && (
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs space-y-1">
                   <div className="font-black flex items-center gap-1.5">
-                    <AlertTriangle size={14} /> Lưu ý khi bóc tách:
+                    <AlertTriangle size={14} /> Lưu ý khi bóc tách ({previewWarnings.length}):
                   </div>
-                  {previewWarnings.map((w, i) => (
+                  {previewWarnings.slice(0, 8).map((w, i) => (
                     <div key={i}>• {w}</div>
                   ))}
+                  {previewWarnings.length > 8 && (
+                    <div className="font-bold pt-0.5">… và còn {previewWarnings.length - 8} lưu ý khác.</div>
+                  )}
                 </div>
               )}
 
